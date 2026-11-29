@@ -1,5 +1,5 @@
 """MVP criterion 6: the real frontend, served by the backend at /, completes a Build run with no console
-errors, shows the decision + confidence line, and the provider flow (add → list models → select) works."""
+errors, shows expandable verification details, and the provider flow (add → list models → select) works."""
 
 from __future__ import annotations
 
@@ -70,13 +70,14 @@ def test_frontend_build_run_and_provider_flow(live_app: str, mock_llm_session: M
         page.fill("#agentInput", "Create calc.py with add(a, b) and pytest tests")
         page.click("#sendBtn")
         page.wait_for_selector(".message-bubble.agent .run-status-chip.done", timeout=90_000)
-        # the chip flips to done before finalize() fills the decision line
-        page.wait_for_function(
-            "() => (document.querySelector('.message-bubble.agent .decision-line')?.textContent || '').trim() !== ''",
-            timeout=15_000)
-        line = page.inner_text(".message-bubble.agent .decision-line")
-        # the verifier's choice wording varies (confirm_done / complete) — assert the shape
-        assert re.search(r"Decision engine: \S+ \(\d+% confidence\) · done", line), line
+        verification = page.locator(".message-bubble.agent .run-verification")
+        verification.wait_for(state="visible", timeout=15_000)
+        assert verification.get_attribute("open") is None
+        verification.locator("summary").click()
+        line = verification.locator(".decision-line").inner_text()
+        assert re.search(r"done · \S+ \(\d+% confidence\)", line), line
+        output = page.inner_text(".message-bubble.agent .final-output")
+        assert output.index("Changed files") < output.index("Verification")
         tree_roles = page.locator(".message-bubble.agent .tree-node .tn-role").all_text_contents()
         assert {"router", "planner", "coder"} <= set(tree_roles)
         assert "2 passed" in page.inner_text(".message-bubble.agent .final-output")

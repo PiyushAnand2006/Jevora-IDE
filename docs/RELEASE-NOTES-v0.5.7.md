@@ -1,4 +1,4 @@
-# Jevora IDE v0.5.6
+# Jevora IDE v0.5.7
 
 - Simple greetings get a short reply without starting a model or web search.
 - Chat opens with the answer. Relevant research links appear in a single expandable source list.
