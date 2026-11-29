@@ -73,7 +73,7 @@ def _worker_for(state: GraphState) -> str:
 
 
 def route_classify(state: GraphState) -> str:
-    if state.get("final_status") == "failed":
+    if state.get("final_status") in ("done", "failed"):
         return "finalize"
     command = state.get("command")
     by_command = {"/run": "run_command", "/review": "critic", "/plan": "planner", "/test": "tester"}

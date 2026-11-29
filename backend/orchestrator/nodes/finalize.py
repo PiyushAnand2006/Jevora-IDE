@@ -85,6 +85,34 @@ def _footer(state: GraphState, evidence: Evidence, diff_stats: dict[str, Any]) -
     return "\n".join(lines)
 
 
+def _build_output(state: GraphState, status: str, body: str,
+                  evidence: Evidence, stats: dict[str, Any]) -> str:
+    if status == "failed":
+        reason = state.get("error") or state.get("worker_error") or (state.get("verification") or {}).get("reason")
+        body = f"Run failed: {reason}" if reason else "Run failed."
+    elif (state.get("escalation") or {}).get("choice") == "accept":
+        body = "Result accepted by the user after escalation."
+    sections = [body] if body else []
+    files = stats.get("files") or []
+    if files:
+        paths = ", ".join(f"`{path}`" for path in files[:12])
+        if len(files) > 12:
+            paths += f", and {len(files) - 12} more"
+        sections.append(f"**Changed files**\n\n{paths}")
+    checks: list[str] = []
+    tests = evidence.latest("test_result")
+    if tests is not None:
+        outcome = "timed out" if tests.timed_out else f"exit code {tests.exit_code}"
+        counts = f"{tests.passed} passed, {tests.failed} failed, {tests.errors} errors"
+        checks.append(f"- `{tests.command}` — {outcome}. {counts}.")
+    screen = evidence.latest("screenshot")
+    if screen is not None:
+        ok = sum(1 for assertion in screen.assertions if assertion.passed)
+        checks.append(f"- Screen test — {ok}/{len(screen.assertions)} assertions passed.")
+    sections.append("**Verification**\n\n" + ("\n".join(checks) if checks else "No test results recorded."))
+    return "\n\n".join(sections)
+
+
 async def finalize(o: Orchestrator, state: GraphState) -> dict[str, Any]:
     rc = ctx_for(o, state)
     status = _final_status(state)
@@ -102,7 +130,8 @@ async def finalize(o: Orchestrator, state: GraphState) -> dict[str, Any]:
     flags = state.get("flags", {})
     verification = state.get("verification") or {}
     produced = (state.get("worker_output") or state.get("plan") or "").strip()
-    if (not verification and (state.get("worker_status") or produced) and not state.get("error")
+    if (not state.get("final_status") and not verification and (state.get("worker_status") or produced)
+            and not state.get("error")
             and state["mode"] != "chat"):
         # No verification loop ran (plugin off, chat, or a command): still log a completion verdict.
         outcome = await o.app.decisions.confirm_completion(
@@ -114,7 +143,9 @@ async def finalize(o: Orchestrator, state: GraphState) -> dict[str, Any]:
                         "confidence": outcome.result.confidence, "engine": outcome.result.engine,
                         "reason": outcome.result.reason}
 
-    if state.get("error") and not state.get("worker_output"):
+    if state["mode"] == "build" and not state.get("command"):
+        output = _build_output({**state, "verification": verification}, status, produced, evidence, stats)
+    elif state.get("error") and not state.get("worker_output"):
         output = f"Run failed: {state['error']}"
     else:
         body = (state.get("worker_output") or state.get("plan") or "").strip()
@@ -161,7 +192,7 @@ async def finalize(o: Orchestrator, state: GraphState) -> dict[str, Any]:
                 meta["report_path"] = state["report_path"]
             run.meta = meta
             await session.commit()
-    if status == "done" and state["mode"] in ("build", "analysis", "research"):
+    if status == "done" and state.get("worker_call_id") and state["mode"] in ("build", "analysis", "research"):
         try:
             await o.app.memory.remember_workspace(rc.user_id, rc.workspace, f"run:{rc.run_id}",
                                                   f"Task: {state['task'][:500]}\nOutcome: {output[:1500]}")

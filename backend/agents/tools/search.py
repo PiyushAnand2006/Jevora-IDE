@@ -8,6 +8,7 @@ server-side search backend.
 from __future__ import annotations
 
 import re
+from html import unescape
 from typing import Any
 
 import httpx
@@ -118,9 +119,9 @@ class WebSearchService:
         html = response.text
         results: list[SearchResult] = []
         for match in re.finditer(r'<a[^>]+class="[^"]*result__a[^"]*"[^>]+href="([^"]+)"[^>]*>(.*?)</a>', html, re.S):
-            href = match.group(1)
+            href = unescape(match.group(1))
             if "uddg=" in href:  # DDG redirect: /l/?uddg=<encoded url>&...
-                href = unquote(parse_qs(urlparse(href.replace("&amp;", "&")).query).get("uddg", [""])[0])
+                href = unquote(parse_qs(urlparse(href).query).get("uddg", [""])[0])
             title = re.sub(r"<[^>]+>", "", match.group(2)).strip()
             if not title or href.startswith("javascript:"):
                 continue
@@ -134,7 +135,8 @@ class WebSearchService:
                 snippet_match = re.search(r'class="[^"]*result__snippet[^"]*"[^>]*>(.*?)</a>',
                                           html[idx:idx + 2000], re.S)
                 if snippet_match:
-                    r.snippet = re.sub(r"<[^>]+>", "", snippet_match.group(1)).strip()[:800]
+                    r.snippet = unescape(re.sub(r"<[^>]+>", "", snippet_match.group(1)).strip())[:800]
+            r.title = unescape(r.title)
         if not results:
             raise WebSearchUnavailable("duckduckgo returned no parsable results (page format may have changed)")
         return results

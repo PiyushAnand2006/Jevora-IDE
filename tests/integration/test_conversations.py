@@ -4,12 +4,13 @@ import asyncio
 import json
 from datetime import timedelta
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from sqlalchemy import select
 
 from backend.agents.context import CONTEXT_RESERVE_TOKENS, estimate_tokens, message_tokens
+from backend.agents.tools.search import SearchResult
 from backend.core.errors import NotFound
 from backend.core.ids import utcnow
 from backend.db.models import Conversation, Message, Run, User
@@ -81,7 +82,9 @@ async def test_editing_a_user_message_creates_a_new_branch(
 async def test_creation_continuation_and_ordered_history(harness: AppHarness, mock_llm: MockLLM) -> None:
     await add_mock_provider(harness.client, mock_llm)
     brain = Brain().install(mock_llm)
-    first = (await harness.client.post("/api/runs", json={"text": "hello there", "mode": "chat"})).json()
+    first = (await harness.client.post("/api/runs", json={
+        "text": "hello there, tell me about this project", "mode": "chat",
+    })).json()
     completed = await wait_terminal(harness.client, first["id"])
     assert completed["status"] == "done" and completed["conversation_id"] == first["conversation_id"]
     conversation_id = first["conversation_id"]
@@ -92,7 +95,7 @@ async def test_creation_continuation_and_ordered_history(harness: AppHarness, mo
     chat_turns = [t for t in brain.turns if t.role == "chat"]
     assert len(chat_turns) == 2
     assert [m["content"] for m in chat_turns[-1].messages if m["role"] != "system"] == [
-        "hello there", "[chat] done.", "what did I say?"]
+        "hello there, tell me about this project", "[chat] done.", "what did I say?"]
     detail = (await harness.client.get(f"/api/conversations/{conversation_id}/messages")).json()
     assert [m["role"] for m in detail["messages"]] == ["user", "assistant", "user", "assistant"]
     assert [m["run_id"] for m in detail["messages"]] == [first["id"], first["id"], second["id"], second["id"]]
@@ -251,3 +254,36 @@ async def test_failed_chat_run_can_resume_with_same_conversation(harness: AppHar
     detail = (await harness.client.get(f"/api/conversations/{first['conversation_id']}/messages")).json()
     assert detail["message_count"] == 2 and len(detail["runs"]) == 1
     assert {m["run_id"] for m in detail["messages"]} == {first["id"]}
+
+
+@pytest.mark.parametrize("mode, greeting", [("chat", "hi"), ("research", "Hey!")])
+async def test_greeting_ignores_web_search(
+    harness: AppHarness, monkeypatch: pytest.MonkeyPatch, mode: str, greeting: str,
+) -> None:
+    search = AsyncMock(side_effect=AssertionError("A greeting should not use search"))
+    monkeypatch.setattr(harness.ctx.web_search, "search", search)
+    response = await harness.client.post("/api/runs", json={"mode": mode, "text": greeting, "web_search": True})
+    run = await wait_terminal(harness.client, response.json()["id"])
+    assert run["status"] == "done"
+    assert run["final_output"] == "Hi! What are you working on?"
+    assert not run["meta"].get("sources")
+    search.assert_not_awaited()
+    saved = await harness.client.get(f"/api/conversations/{run['conversation_id']}")
+    assert saved.json()["messages"][-1]["content"] == run["final_output"]
+
+
+async def test_greeting_prefix_does_not_hide_a_real_web_request(
+    harness: AppHarness, mock_llm: MockLLM, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    await add_mock_provider(harness.client, mock_llm)
+    search = AsyncMock(return_value=[SearchResult(title="Python docs", url="https://example.org/docs")])
+    monkeypatch.setattr(harness.ctx.web_search, "search", search)
+    local_index = AsyncMock(side_effect=AssertionError("Web-only Chat should not load old workspace runs"))
+    monkeypatch.setattr(harness.ctx.memory, "index_workspace", local_index)
+    prompt = "Hi, find the current Python documentation"
+    response = await harness.client.post("/api/runs", json={"mode": "chat", "text": prompt, "web_search": True})
+    run = await wait_terminal(harness.client, response.json()["id"])
+    assert run["status"] == "done", run["final_output"]
+    assert [item["title"] for item in run["meta"]["sources"]] == ["Python docs"]
+    search.assert_awaited_once_with(prompt, 5)
+    local_index.assert_not_awaited()

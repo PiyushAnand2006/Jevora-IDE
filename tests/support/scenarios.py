@@ -52,12 +52,16 @@ class CoderScript:
             return None
         if turn.step == 0:
             self.attempts += 1
+            if self.attempts > 1:
+                return tools_reply(call("read_file", path="calc.py"), call("read_file", path="test_calc.py"))
+        write_step = int(self.attempts > 1)
+        if turn.step == write_step:
             code = CALC_BUG if self.attempts <= self.buggy else CALC_OK
             return MockReply(tool_calls=[
                 {"id": "w1", "name": "write_file", "arguments": {"path": "calc.py", "content": code}},
                 {"id": "w2", "name": "write_file", "arguments": {"path": "test_calc.py", "content": TEST_CALC}},
             ], delay=self.delay)
-        if turn.step == 1:
+        if turn.step == write_step + 1:
             return tools_reply(call("run_tests"))
         return MockReply(content="All tests pass! The calculator is implemented and verified.")
 

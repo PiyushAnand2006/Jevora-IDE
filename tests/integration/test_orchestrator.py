@@ -46,7 +46,10 @@ async def test_build_mode_happy_path_two_tiers(
     assert run["status"] == "done", run["final_output"]
     last = run["decisions"][-1]
     assert last["type"] == "verification" and last["choice"] == "confirm_done" and last["confidence"] >= 0.65
-    assert "2 passed" in run["final_output"] and "calc.py" in run["final_output"]
+    output = run["final_output"]
+    assert "2 passed" in output and "calc.py" in output
+    assert output.index("**Changed files**") < output.index("**Verification**")
+    assert "Decision engine:" not in output
     rows = await calls(harness, run_id)
     roles = [r.role for r in rows]
     assert roles[:3] == ["router", "planner", "coder"] and "test-runner" in roles and "critic" in roles
@@ -147,6 +150,8 @@ async def test_escalation_accept_and_abort(harness: AppHarness, mock_llm: MockLL
     b = await wait_terminal(harness.client, run_b, timeout=30)
     assert a["status"] == "done" and "accepted by the user" in a["final_output"]
     assert b["status"] == "failed" and "aborted" in (b["error"] or "")
+    assert b["final_output"].startswith("Run failed")
+    assert all("All tests pass!" not in run["final_output"] for run in (a, b))
     bad = await harness.client.post(f"/api/runs/{run_a}/escalation", json={"choice": "accept"})
     assert bad.status_code == 404
 
@@ -178,7 +183,9 @@ async def test_chat_mode_streams_and_remembers_conversation(harness: AppHarness,
         return None
 
     Brain().on(chat).install(mock_llm)
-    first = (await harness.client.post("/api/runs", json={"text": "hello there", "mode": "chat"})).json()
+    first = (await harness.client.post("/api/runs", json={
+        "text": "hello there, tell me about this project", "mode": "chat",
+    })).json()
     run = await wait_terminal(harness.client, first["id"])
     assert run["status"] == "done" and run["final_output"] == "Reply number 1 about your project."
     assert run["conversation_id"]
@@ -374,14 +381,15 @@ async def test_tester_repairs_its_own_collection_error(harness: AppHarness, mock
     tester_prompts: list[str] = []
 
     def workers(turn: Turn) -> MockReply | None:
-        if turn.step != 0:
-            return None
-        if turn.role == "coder":
+        if turn.role == "coder" and turn.step == 0:
             return tools_reply(call("write_file", path="calc.py", content=CALC_OK))
-        if turn.role == "tester":
+        if turn.role == "tester" and turn.step == 0:
             tester_prompts.append(turn.task)
-            content = "def test_bad(:\n" if len(tester_prompts) == 1 else TEST_CALC
-            return tools_reply(call("write_file", path="test_calc.py", content=content))
+            if len(tester_prompts) > 1:
+                return tools_reply(call("read_file", path="test_calc.py"))
+            return tools_reply(call("write_file", path="test_calc.py", content="def test_bad(:\n"))
+        if turn.role == "tester" and turn.step == 1 and len(tester_prompts) > 1:
+            return tools_reply(call("write_file", path="test_calc.py", content=TEST_CALC))
         return None
 
     Brain().on(router_rule()).on(planner_rule).on(workers).on(critic_rule).install(mock_llm)

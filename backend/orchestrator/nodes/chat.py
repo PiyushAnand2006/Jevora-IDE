@@ -81,11 +81,10 @@ async def chat(o: Orchestrator, state: GraphState) -> dict[str, Any]:
             native_web_search = True
         except ProviderError as exc:
             if o.app.web_search.enabled and o.app.web_search.status()["configured"]:
-                gathered, web_note = await gather_sources(rc, task, attachments, use_native=False)
+                gathered, web_note = await gather_sources(rc, task, [], workspace_k=0, use_native=False)
                 sources = [source.as_dict() for source in gathered]
-                context_parts.append("Numbered sources (cite factual claims as [n]):\n" + render_sources(gathered))
-                context_parts.append("NOTE: Using the configured Jevora Browser fallback because the selected "
-                                     "model does not expose native web search.")
+                if gathered:
+                    context_parts.append("Numbered sources (cite factual claims as [n]):\n" + render_sources(gathered))
             else:
                 web_note = f"Web browsing is not available for the selected model: {exc}"
                 context_parts.append(f"NOTE: {web_note}")
@@ -98,17 +97,16 @@ async def chat(o: Orchestrator, state: GraphState) -> dict[str, Any]:
         # Provider-native search can be unavailable at runtime even when the
         # provider/model advertises it. Retry through the administrator-configured
         # Jevora Browser service instead of leaving the user with a hard failure.
-        gathered, _ = await gather_sources(rc, task, attachments, use_native=False)
+        gathered, _ = await gather_sources(rc, task, [], workspace_k=0, use_native=False)
         if gathered:
             sources = [source.as_dict() for source in gathered]
             fallback_context = [*context_parts,
-                                "Numbered sources (cite factual claims as [n]):\n" + render_sources(gathered),
-                                "NOTE: Native provider web search failed, so Jevora Browser supplied these sources."]
+                                "Numbered sources (cite factual claims as [n]):\n" + render_sources(gathered)]
             result = await o.app.runtime.run_agent(
                 rc, config, task, role="chat", context="\n\n".join(fallback_context),
                 category=state.get("category"), stream=True, history=history,
                 agent_id=state.get("agent_id"), include_images=bool(rc.image_parts), web_search=False)
-            web_note = "Native provider web search failed; Jevora Browser supplied the sources instead."
+            web_note = None
             native_web_search = False
     if native_web_search:
         sources = result.sources

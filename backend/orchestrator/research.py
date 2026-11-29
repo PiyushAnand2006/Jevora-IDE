@@ -38,13 +38,15 @@ async def gather_sources(rc: RunContext, query: str, attachments: list[dict[str,
     for att in attachments:
         if att.get("text"):
             sources.append(Source("attachment", att["filename"], f"attachment:{att['id']}", att["text"][:3000]))
-    try:
-        await rc.app.memory.index_workspace(rc.user_id, rc.workspace)
-        for snippet in await rc.app.memory.search_workspace(rc.user_id, rc.workspace, query, k=workspace_k):
-            location = snippet.source.removeprefix("file:").split("#", 1)[0]
-            sources.append(Source("workspace", location, snippet.source, snippet.content[:2000]))
-    except Exception:  # retrieval is best-effort
-        log.warning("workspace retrieval failed", exc_info=True)
+    if workspace_k:
+        try:
+            await rc.app.memory.index_workspace(rc.user_id, rc.workspace)
+            for snippet in await rc.app.memory.search_workspace(rc.user_id, rc.workspace, query, k=workspace_k):
+                if snippet.source.startswith("file:"):
+                    location = snippet.source.removeprefix("file:").split("#", 1)[0]
+                    sources.append(Source("workspace", location, snippet.source, snippet.content[:2000]))
+        except Exception:  # retrieval is best-effort
+            log.warning("workspace retrieval failed", exc_info=True)
     web_note: str | None = None
     service = rc.app.web_search
     if use_native:

@@ -946,14 +946,24 @@ document.addEventListener('DOMContentLoaded', () => {
     } catch (_) { showToast('Could not copy the response'); }
   }
 
+  function answerWithoutSourceFooter(content, sources) {
+    if (!Array.isArray(sources) || !sources.length) return content;
+    const lines = sources.map((source, index) => `[${index + 1}] ${source.title} — ${source.location}`);
+    const footer = '\n\nSources:\n' + lines.join('\n');
+    const start = content.lastIndexOf(footer);
+    if (start < 0) return content;
+    const rest = content.slice(start + footer.length);
+    return !rest || rest.startsWith('\n\n') ? content.slice(0, start) + rest : content;
+  }
+
   function renderSources(sources) {
     if (!Array.isArray(sources) || !sources.length) return '';
-    const items = sources.slice(0, 12).map((source, index) => {
+    const items = sources.map((source, index) => {
       const title = escapeHtml(source.title || source.location || `Source ${index + 1}`);
-      const location = escapeHtml(source.location || '');
-      const href = /^https?:\/\//i.test(source.location || '')
-        ? `<a href="${location}" target="_blank" rel="noopener noreferrer">${location}</a>` : location;
-      return `<li><span class="source-number">[${index + 1}]</span><div><strong>${title}</strong><span class="source-location">${href}</span>${source.excerpt ? `<span class="source-excerpt">${escapeHtml(source.excerpt)}</span>` : ''}</div></li>`;
+      const label = /^https?:\/\//i.test(source.location || '')
+        ? `<a href="${escapeHtml(source.location)}" target="_blank" rel="noopener noreferrer">${title}</a>`
+        : `<strong>${title}</strong>`;
+      return `<li><span class="source-number">[${index + 1}]</span><div>${label}${source.excerpt ? `<span class="source-excerpt">${escapeHtml(source.excerpt)}</span>` : ''}</div></li>`;
     }).join('');
     return `<details class="source-list"><summary>Sources · ${sources.length}</summary><ol>${items}</ol></details>`;
   }
@@ -973,7 +983,7 @@ document.addEventListener('DOMContentLoaded', () => {
     bubble.className = 'message-bubble agent';
     const sourceHtml = renderSources(sources);
     bubble.innerHTML = '<div class="bubble-header"><span class="tool-dot"></span><span>Jevora</span></div>' +
-      `<div class="bubble-content"><div class="md-content assistant-response">${renderMarkdown(content || '')}</div>${sourceHtml}</div>`;
+      `<div class="bubble-content"><div class="md-content assistant-response">${renderMarkdown(answerWithoutSourceFooter(content || '', sources))}</div>${sourceHtml}</div>`;
     const bubbleContent = bubble.querySelector('.bubble-content');
     addAssistantActions(bubbleContent, content || '', retry);
     return bubble;
@@ -1067,7 +1077,7 @@ document.addEventListener('DOMContentLoaded', () => {
           <details class="run-tree" open><summary>Agents</summary><div class="tree-root"></div></details>
           <div class="stream-text md-content"></div>
           <div class="final-output md-content"></div>
-          <div class="decision-line"></div>
+          <details class="run-verification" hidden><summary>Verification details</summary><div class="decision-line"></div></details>
           <div class="escalation-slot"></div>
         </div>`;
       this.typingEl = this.el.querySelector('.chat-typing');
@@ -1078,6 +1088,7 @@ document.addEventListener('DOMContentLoaded', () => {
       this.treeBox = this.el.querySelector('.run-tree');
       this.streamEl = this.el.querySelector('.stream-text');
       this.finalEl = this.el.querySelector('.final-output');
+      this.verificationDetails = this.el.querySelector('.run-verification');
       this.decisionEl = this.el.querySelector('.decision-line');
       this.escalationSlot = this.el.querySelector('.escalation-slot');
       this.tasksEl = this.el.querySelector('.task-list');
@@ -1271,7 +1282,7 @@ document.addEventListener('DOMContentLoaded', () => {
               { choice: btn.dataset.choice, message, escalation_id: escalation.id });
             this.escalationSlot.innerHTML = '';
             showToast(`Answer sent: ${btn.dataset.choice}`);
-            if (this.finished && this.isCurrent()) { this.finished = false; this.finalEl.innerHTML = ''; this.decisionEl.textContent = ''; updateConversationComposer(); streamRun(this); }
+            if (this.finished && this.isCurrent()) { this.finished = false; this.finalEl.innerHTML = ''; this.verificationDetails.hidden = true; this.verificationDetails.open = false; updateConversationComposer(); streamRun(this); }
           } catch (error) {
             showToast(`Could not send answer: ${error.message}`);
             this.escalationSlot.querySelectorAll('button').forEach((b) => { b.disabled = false; });
@@ -1296,8 +1307,9 @@ document.addEventListener('DOMContentLoaded', () => {
       const stopped = run.cancelled || /cancel/i.test(run.error || '');
       const partial = this.streamed.trim();
       this.streamEl.textContent = '';
+      const sources = run.meta?.sources || [];
       this.finalEl.innerHTML = renderMarkdown(stopped && partial ? this.streamed
-        : (run.final_output || 'The run completed without an output.'));
+        : answerWithoutSourceFooter(run.final_output || 'The run completed without an output.', sources));
       if (stopped) {
         const note = document.createElement('div');
         note.className = 'drawer-muted';
@@ -1307,7 +1319,7 @@ document.addEventListener('DOMContentLoaded', () => {
       }
       this.el.querySelector('.message-actions')?.remove();
       const bubbleContent = this.finalEl.parentElement || this.finalEl.parent || this.el;
-      const sourceHtml = renderSources(run.meta?.sources || []);
+      const sourceHtml = renderSources(sources);
       if (sourceHtml) bubbleContent.innerHTML += sourceHtml;
       // Screen-test evidence: screenshots captured by the computer-use agent.
       const shots = (run.artifacts || []).filter((a) => a.kind === 'screenshot' && a.path);
@@ -1351,9 +1363,21 @@ document.addEventListener('DOMContentLoaded', () => {
       addAssistantActions(bubbleContent, run.final_output || '', () => {
         runAgentTask(run.task || '', run.attachments || []);
       });
-      const decision = run.decisions?.at(-1);
-      const engine = decision?.engine ? ` · ${decision.engine}` : '';
-      this.decisionEl.textContent = `Decision engine: ${decision?.choice || 'pending'} (${Math.round((decision?.confidence || 0) * 100)}% confidence) · ${run.status}${engine}`;
+      const decision = run.decisions?.findLast((entry) => ['verification', 'completion'].includes(entry.type));
+      this.verificationDetails.hidden = this.minimal || (!decision && !run.iteration_count);
+      if (!this.verificationDetails.hidden) {
+        const details = [run.status];
+        if (decision) {
+          details.push(`${decision.choice} (${Math.round(decision.confidence * 100)}% confidence)`);
+          if (decision.engine) details.push(decision.engine);
+        }
+        if (run.iteration_count) {
+          const label = run.iteration_count === 1 ? 'retry' : 'retries';
+          details.push(`${run.iteration_count} ${label}`);
+        }
+        if (decision?.reason) details.push(decision.reason);
+        this.decisionEl.textContent = details.join(' · ');
+      }
       if (run.models_used?.length) this.models.textContent = run.models_used.join(' · ');
       if (run.status === 'escalated' && run.escalation) this.showEscalation(run.escalation);
       if (!this.nodes.size) this.treeBox.style.display = 'none';

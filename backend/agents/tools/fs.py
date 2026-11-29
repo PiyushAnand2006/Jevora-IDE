@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -13,6 +14,7 @@ from typing import Any
 from backend.agents.patching import PatchError, apply_hunks, parse_patch
 from backend.agents.tools.base import Tool, ToolContext, ToolResult, schema
 from backend.agents.workspace_state import iter_files
+from backend.core.errors import Conflict
 from backend.core.paths import IGNORED_DIRS, is_binary
 from backend.core.proc import run_process
 
@@ -20,13 +22,31 @@ MAX_READ_BYTES = 2 * 1024 * 1024
 MAX_RETURN_CHARS = 60_000
 
 
-def _atomic_write(path: Path, content: str) -> None:
+def _current_text(ctx: ToolContext, path: Path) -> str:
+    revision = ctx.file_revisions.get(path)
+    if revision is None:
+        raise Conflict(f"{ctx.guard.relative(path)} has not been read. Read it with read_file, then retry.")
+    try:
+        data = path.read_bytes()
+    except FileNotFoundError as exc:
+        raise Conflict(f"{ctx.guard.relative(path)} was removed after your read.") from exc
+    if hashlib.sha256(data).digest() != revision:
+        raise Conflict(f"{ctx.guard.relative(path)} changed after your read. Read it again before editing.")
+    return data.decode("utf-8")
+
+
+def _atomic_write(ctx: ToolContext, path: Path, content: str, *, existing: bool) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".jevora-", suffix=".tmp")
     try:
         with os.fdopen(fd, "w", encoding="utf-8", newline="") as handle:
             handle.write(content)
+        if existing:
+            _current_text(ctx, path)
+        elif path.exists():
+            raise Conflict(f"{ctx.guard.relative(path)} was created since the write started. Read it before editing.")
         os.replace(tmp, path)
+        ctx.file_revisions[path] = hashlib.sha256(content.encode("utf-8")).digest()
     except BaseException:
         Path(tmp).unlink(missing_ok=True)
         raise
@@ -51,7 +71,11 @@ class ReadFile(Tool):
         if is_binary(data[:8192]):
             return ToolResult(content=f"{args['path']} is a binary file ({size} bytes); contents not shown",
                               data={"binary": True, "size": size})
-        lines = data.decode("utf-8", "replace").splitlines()
+        try:
+            lines = data.decode("utf-8").splitlines()
+        except UnicodeDecodeError:
+            return ToolResult(ok=False, content=f"error: {args['path']} is not valid UTF-8 text")
+        ctx.file_revisions[path] = hashlib.sha256(data).digest()
         start = max(1, int(args.get("start_line") or 1))
         end = min(len(lines), int(args.get("end_line") or len(lines)))
         body = "\n".join(lines[start - 1:end])
@@ -153,7 +177,7 @@ class SearchFiles(Tool):
 
 class WriteFile(Tool):
     name = "write_file"
-    description = "Create or overwrite a text file in the workspace with the given full content."
+    description = "Write a full text file. Use read_file before overwriting an existing file."
     permission = "fs.write"
     parameters = schema({"path": {"type": "string"}, "content": {"type": "string"}}, ["path", "content"])
 
@@ -163,7 +187,9 @@ class WriteFile(Tool):
             return ToolResult(ok=False, content=f"error: {args['path']} is a directory")
         existed = path.exists()
         content = str(args["content"])
-        _atomic_write(path, content)
+        if existed:
+            _current_text(ctx, path)
+        _atomic_write(ctx, path, content, existing=existed)
         rel = ctx.guard.relative(path)
         ctx.file_changed(rel, "modified" if existed else "created", len(content.encode("utf-8")))
         return ToolResult(content=f"{'updated' if existed else 'created'} {rel} ({len(content)} chars)",
@@ -173,7 +199,7 @@ class WriteFile(Tool):
 class EditFile(Tool):
     name = "edit_file"
     description = ("Replace an exact snippet in a file. old_text must match exactly once unless "
-                   "replace_all is true. Use for small, targeted edits.")
+                   "replace_all is true. Read the file first. Use for small, targeted edits.")
     permission = "fs.write"
     parameters = schema({"path": {"type": "string"}, "old_text": {"type": "string"},
                          "new_text": {"type": "string"}, "replace_all": {"type": "boolean", "default": False}},
@@ -183,8 +209,10 @@ class EditFile(Tool):
         path = ctx.guard.resolve(str(args["path"]), for_write=True)
         if not path.is_file():
             return ToolResult(ok=False, content=f"error: {args['path']} does not exist (use write_file)")
-        text = path.read_text(encoding="utf-8")
+        text = _current_text(ctx, path)
         old, new = str(args["old_text"]), str(args["new_text"])
+        if "\r\n" in text and "\n" not in text.replace("\r\n", ""):
+            old, new = (value.replace("\r\n", "\n").replace("\n", "\r\n") for value in (old, new))
         count = text.count(old) if old else 0
         if count == 0:
             return ToolResult(ok=False, content="error: old_text not found in file; read the file and retry")
@@ -192,7 +220,7 @@ class EditFile(Tool):
             return ToolResult(ok=False, content=f"error: old_text matches {count} times; add context or set "
                                                 "replace_all")
         updated = text.replace(old, new) if args.get("replace_all") else text.replace(old, new, 1)
-        _atomic_write(path, updated)
+        _atomic_write(ctx, path, updated, existing=True)
         rel = ctx.guard.relative(path)
         ctx.file_changed(rel, "modified", len(updated.encode("utf-8")))
         return ToolResult(content=f"edited {rel} ({count if args.get('replace_all') else 1} replacement(s))",
@@ -201,7 +229,7 @@ class EditFile(Tool):
 
 class ApplyPatch(Tool):
     name = "apply_patch"
-    description = "Apply a unified diff (---/+++ headers, @@ hunks) to one or more workspace files."
+    description = "Apply a unified diff to workspace files. Read each existing file before patching it."
     permission = "fs.write"
     parameters = schema({"patch": {"type": "string"}}, ["patch"])
 
@@ -211,25 +239,35 @@ class ApplyPatch(Tool):
         except PatchError as exc:
             return ToolResult(ok=False, content=f"error: {exc}")
         staged: list[tuple[Path, str | None, str]] = []
+        seen: set[Path] = set()
         for patch in patches:
             target = ctx.guard.resolve(patch.path, for_write=True)
+            if target in seen:
+                return ToolResult(ok=False, content=f"error: duplicate patch target {patch.path}")
+            seen.add(target)
+            if patch.is_new and target.exists():
+                return ToolResult(ok=False, content=f"error: {patch.path} already exists; read it before editing")
+            original = "" if patch.is_new else _current_text(ctx, target)
             if patch.is_delete:
                 staged.append((target, None, "deleted"))
                 continue
-            original = "" if patch.is_new else (target.read_text(encoding="utf-8") if target.exists() else "")
-            if not patch.is_new and not target.exists():
-                return ToolResult(ok=False, content=f"error: {patch.path} does not exist")
+            crlf = "\r\n" in original and "\n" not in original.replace("\r\n", "")
             try:
-                staged.append((target, apply_hunks(original, patch), "created" if patch.is_new else "modified"))
+                updated = apply_hunks(original.replace("\r\n", "\n") if crlf else original, patch)
+                if crlf:
+                    updated = updated.replace("\n", "\r\n")
+                staged.append((target, updated, "created" if patch.is_new else "modified"))
             except PatchError as exc:
                 return ToolResult(ok=False, content=f"error: {exc} (no files were changed)")
         changed: list[str] = []
         for target, content, change in staged:
             rel = ctx.guard.relative(target)
             if content is None:
-                target.unlink(missing_ok=True)
+                _current_text(ctx, target)
+                target.unlink()
+                ctx.file_revisions.pop(target, None)
             else:
-                _atomic_write(target, content)
+                _atomic_write(ctx, target, content, existing=change == "modified")
             changed.append(rel)
             ctx.file_changed(rel, change, None if content is None else len(content.encode("utf-8")))
         return ToolResult(content="patched " + ", ".join(changed), files_changed=changed)

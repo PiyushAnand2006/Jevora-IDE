@@ -30,6 +30,9 @@ class TaskSpec(BaseModel):
     risk: Literal["low", "medium", "high"] = "low"
 
 
+_GREETING = re.compile(r"(?:hi|hello|hey)(?: there)?[!.]*", re.IGNORECASE)
+
+
 TRIAGE_PROMPT = ("You triage tasks for an agentic IDE. Read the user's request and return ONLY a JSON object with "
                  "the fields: title, intent, needs_code_changes, needs_tests, ui_work, keywords, risk.")
 
@@ -52,6 +55,9 @@ async def classify(o: Orchestrator, state: GraphState) -> dict[str, Any]:
     rc = ctx_for(o, state)
     await set_status(o, state, "planning")
     mode, task, command = state["mode"], state["task"], state.get("command")
+    if (mode in ("chat", "research") and not command and not state.get("attachments")
+            and not state.get("mentions") and not state.get("agent_id") and _GREETING.fullmatch(task.strip())):
+        return {"final_status": "done", "worker_output": "Hi! What are you working on?"}
     updates: dict[str, Any] = {}
     # Project-defined slash commands: .jevora/commands/<name>.md in the workspace
     # turns `/name args` into a full prompt (mode declared on the file's first line).

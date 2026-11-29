@@ -49,6 +49,35 @@ async def test_file_tools_round_trip(harness: AppHarness) -> None:
     assert events.count("file.changed") >= 3
 
 
+async def test_existing_file_changes_require_a_current_read(harness: AppHarness) -> None:
+    ctx = await tool_ctx(harness)
+    path = ctx.workspace / "app.py"
+    path.write_bytes(b"# original\r\nvalue = 1\r\n")
+    operations = [
+        ("write_file", {"path": "app.py", "content": "value = 2\n"}),
+        ("edit_file", {"path": "app.py", "old_text": "value = 1", "new_text": "value = 2"}),
+        ("apply_patch", {"patch": "--- a/app.py\n+++ b/app.py\n@@ -2 +2 @@\n-value = 1\n+value = 2\n"}),
+    ]
+    for tool, args in operations:
+        result = await invoke(harness, ctx, tool, **args)
+        assert not result.ok and "has not been read" in result.content
+    assert (await invoke(harness, ctx, "read_file", path="app.py")).ok
+
+    user_edit = b"# external edit\r\nvalue = 1\r\n"
+    path.write_bytes(user_edit)
+    for tool, args in operations:
+        result = await invoke(harness, ctx, tool, **args)
+        assert not result.ok and "changed after your read" in result.content
+        assert path.read_bytes() == user_edit
+
+    assert (await invoke(harness, ctx, "read_file", path="app.py")).ok
+    assert (await invoke(harness, ctx, "apply_patch", **operations[-1][1])).ok
+    assert path.read_bytes() == b"# external edit\r\nvalue = 2\r\n"
+    assert (await invoke(harness, ctx, "edit_file", path="app.py",
+                         old_text="# external edit\nvalue = 2", new_text="# kept\nvalue = 3")).ok
+    assert path.read_bytes() == b"# kept\r\nvalue = 3\r\n"
+
+
 async def test_tool_permission_and_path_checks(harness: AppHarness) -> None:
     ctx = await tool_ctx(harness, template("critic"))  # read-only agent
     denied = await invoke(harness, ctx, "write_file", path="x.py", content="x")

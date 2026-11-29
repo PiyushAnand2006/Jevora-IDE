@@ -55,6 +55,7 @@ class ToolContext:
     tool_call_id: str | None = None
     workspace_id: str | None = None
     extras: dict[str, Any] = field(default_factory=dict)
+    file_revisions: dict[Path, bytes] = field(default_factory=dict)
 
     @property
     def settings(self) -> Any:

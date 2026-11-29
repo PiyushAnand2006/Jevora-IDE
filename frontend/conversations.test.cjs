@@ -168,6 +168,7 @@ test('new runs capture conversation_id before completion and continuation posts 
   const view = h.getState().views[0];
   view.finalize({ status: 'done', final_output: 'Hello back', conversation_id: 'untrusted-stale-id' });
   assert.equal(h.getState().conversationId, 'new-id');
+  assert.equal(view.verificationDetails.hidden, true);
   assert.equal(h.$('sendBtn').disabled, false);
   await h.runAgentTask('Follow-up', []);
   assert.equal(calls[0].body.conversation_id, undefined);
@@ -359,4 +360,43 @@ test('a reopened project chat keeps its own workspace for the next run', async (
   await h.runAgentTask('Continue making changes', []);
   assert.equal(submitted.conversation_id, 'saved-project-chat');
   assert.equal(submitted.project_id, 'chat-project');
+});
+
+
+test('the conversation renders one collapsed source list with linked titles', async () => {
+  const h = harness();
+  const location = 'https://example.org/docs';
+  const item = { title: 'Python docs', location };
+  h.api.get = async () => conversation('research', {
+    mode: 'research',
+    messages: [{ role: 'assistant', run_id: 'old', content: `See the docs [1].\n\nSources:\n[1] Python docs — ${location}` }],
+    runs: [{ id: 'old', status: 'done', meta: { sources: [item] } }],
+  });
+  await h.openConversation('research');
+  const html = h.$('streamContainer').children[0].innerHTML;
+  assert.match(html, /See the docs \[1\]/);
+  assert.match(html, /<details class="source-list"><summary>Sources · 1<\/summary>/);
+  assert.match(html, /<a href="https:\/\/example\.org\/docs"[^>]*>Python docs<\/a>/);
+  assert.doesNotMatch(html, /Sources:|>https:\/\/example\.org/);
+});
+
+test('finished build shows recorded verification in collapsed details', async () => {
+  const h = harness();
+  await h.modes.find(({ dataset }) => dataset.mode === 'build').click();
+  h.api.post = async () => ({ id: 'build-run', conversation_id: 'build-chat', status: 'running' });
+  await h.runAgentTask('Fix calculator', []);
+  const view = h.getState().views[0];
+  view.finalize({
+    status: 'done',
+    final_output: 'Fixed the calculator.\n\n**Verification**\n\n2 passed.',
+    iteration_count: 1,
+    decisions: [
+      { type: 'verification', choice: 'confirm_done', confidence: 0.95, engine: 'jev', reason: 'Checks passed' },
+      { type: 'routing', choice: 'coder' },
+    ],
+  });
+  assert.match(view.finalEl.innerHTML, /Fixed the calculator/);
+  assert.equal(view.verificationDetails.hidden, false);
+  assert.match(view.el.innerHTML, /<details class="run-verification" hidden>/);
+  assert.match(view.decisionEl.textContent, /confirm_done \(95% confidence\).*1 retry.*Checks passed/);
 });

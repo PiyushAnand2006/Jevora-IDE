@@ -273,11 +273,15 @@ async def test_subagent_retries_before_returning_to_parent(
         if turn.role == "coder":
             if turn.step == 0:
                 attempts.append(turn.task)
+                if len(attempts) > 1:
+                    return tools_reply(call("read_file", path="child.py"), call("read_file", path="test_child.py"))
+            write_step = int(len(attempts) > 1)
+            if turn.step == write_step:
                 value = "correct" if fixes_error and len(attempts) > 1 else "wrong"
                 return tools_reply(call("write_file", path="child.py", content=(
                     f"value = {value!r}\n")), call("write_file", path="test_child.py", content=(
                     "from child import value\ndef test_value():\n    assert value == 'correct'\n")))
-            if turn.step == 1:
+            if turn.step == write_step + 1:
                 return tools_reply(call("run_tests"))
             return MockReply(content="I finished")
         return None
