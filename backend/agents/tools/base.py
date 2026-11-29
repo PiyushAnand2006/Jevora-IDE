@@ -53,6 +53,7 @@ class ToolContext:
     guard: WorkspaceGuard
     sandbox_factory: Callable[[], Awaitable[Sandbox]]
     tool_call_id: str | None = None
+    workspace_id: str | None = None
     extras: dict[str, Any] = field(default_factory=dict)
 
     @property
@@ -73,7 +74,8 @@ class ToolContext:
     def file_changed(self, path: str, change: str, size: int | None = None) -> None:
         from backend.core.paths import detect_language
 
-        self.emit("file.changed", {"path": path, "change": change, "size": size, "language": detect_language(path)})
+        self.emit("file.changed", {"path": path, "change": change, "size": size,
+                                   "language": detect_language(path), "workspace_id": self.workspace_id})
 
     async def request_approval(self, action: str, details: dict[str, Any], reasons: list[str]) -> bool:
         """Pause the run (``awaiting_user``) until the user approves or denies a risky action."""

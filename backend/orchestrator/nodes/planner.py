@@ -48,6 +48,8 @@ async def planner(o: Orchestrator, state: GraphState) -> dict[str, Any]:
     spec = state.get("spec") or {}
     if spec:
         context = (f"Task triage: {spec}\n\n" + context).strip()
+    if state.get("retry_node") == "planner" and state.get("feedback"):
+        context = f"{context}\n\nVerification feedback:\n{state['feedback']}".strip()
     result = await o.app.runtime.run_agent(rc, template("planner"), state["task"], role="planner", context=context)
     plan = result.output if result.status == "done" else ""
     items: list[str] = []
@@ -59,4 +61,7 @@ async def planner(o: Orchestrator, state: GraphState) -> dict[str, Any]:
         items = parse_plan_items(plan)
         if items:
             rc.recorder.emit("task_list", {"items": items, "phase": "implementation"})
-    return {"plan": plan, "plan_items": items}
+    if not plan.strip() and state.get("command") != "/plan":
+        return {"plan": "", "plan_items": [], "stage_failure": "planner", "stage_call_id": result.call_id,
+                "stage_error": result.error or "The planner did not produce a plan."}
+    return {"plan": plan, "plan_items": items, "stage_failure": None, "stage_call_id": None, "stage_error": None}

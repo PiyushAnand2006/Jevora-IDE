@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 import sys
@@ -50,36 +51,36 @@ class _OutputStreamer:
 
 
 async def execute_in_sandbox(ctx: ToolContext, command: str, cwd: str = ".", timeout: float | None = None,
-                             check_risk: bool = True) -> tuple[ExecResult | None, ToolResult | None]:
+                             check_risk: bool = True) -> tuple[ExecResult | None, ToolResult | None, list[str]]:
     """Shared path for every command: risk policy → sandbox → streaming → change detection."""
     if check_risk:
         assessment = classify_command(command)
         if assessment.blocked:
             return None, ToolResult(ok=False, content=f"blocked: command refused ({', '.join(assessment.reasons)})",
-                                    data={"risk": "blocked", "reasons": assessment.reasons})
+                                    data={"risk": "blocked", "reasons": assessment.reasons}), []
         if needs_approval(ctx.settings.approval_policy, assessment):
             approved = await ctx.request_approval("run_command", {"command": command, "cwd": cwd},
                                                   assessment.reasons)
             if not approved:
                 return None, ToolResult(ok=False, content="denied: the user did not approve this command",
-                                        data={"risk": assessment.level, "reasons": assessment.reasons})
+                                        data={"risk": assessment.level, "reasons": assessment.reasons}), []
     try:
         sandbox = await ctx.sandbox()
     except SandboxUnavailable as exc:
         return None, ToolResult(ok=False, content=f"sandbox unavailable: {exc.message}",
-                                data={"sandbox_unavailable": True})
-    before = WorkspaceSnapshot.capture(ctx.workspace, with_content=False)
+                                data={"sandbox_unavailable": True}), []
+    before = await asyncio.to_thread(WorkspaceSnapshot.capture, ctx.workspace, with_content=False)
     streamer = _OutputStreamer(ctx, command)
     ctx.emit("tool.call", {"tool": "terminal", "command": command, "cwd": cwd, "sandbox": sandbox.kind})
     result = await sandbox.exec(command, cwd=cwd, timeout=timeout or ctx.settings.command_timeout_s,
                                 on_output=streamer)
     streamer.flush()
-    changes = before.changes()
+    changes = await asyncio.to_thread(before.changes)
     for change, paths in (("created", changes["added"]), ("modified", changes["modified"]),
                           ("deleted", changes["deleted"])):
         for rel in paths[:200]:
             ctx.file_changed(rel, change)
-    return result, None
+    return result, None, [*changes["added"], *changes["modified"], *changes["deleted"]]
 
 
 class RunCommand(Tool):
@@ -94,7 +95,7 @@ class RunCommand(Tool):
         command = str(args["command"]).strip()
         if not command:
             return ToolResult(ok=False, content="error: empty command")
-        result, failure = await execute_in_sandbox(ctx, command, str(args.get("cwd") or "."),
+        result, failure, changed = await execute_in_sandbox(ctx, command, str(args.get("cwd") or "."),
                                                    float(args["timeout"]) if args.get("timeout") else None)
         if failure is not None:
             return failure
@@ -104,7 +105,7 @@ class RunCommand(Tool):
             stdout_tail=_tail(result.stdout), stderr_tail=_tail(result.stderr), duration_s=result.duration_s),
             ctx.tool_call_id)
         return ToolResult(ok=result.ok, content=result.summary(), evidence=[evidence],
-                          data={"exit_code": result.exit_code, "timed_out": result.timed_out})
+                          data={"exit_code": result.exit_code, "timed_out": result.timed_out}, files_changed=changed)
 
 
 # --------------------------------------------------------------------------- tests
@@ -199,7 +200,7 @@ class RunTests(Tool):
             if args.get("path"):
                 target = ctx.guard.relative(ctx.guard.resolve(str(args["path"])))
                 command = f"{command} {target}"
-        result, failure = await execute_in_sandbox(ctx, command, ".", check_risk=bool(args.get("command")))
+        result, failure, changed = await execute_in_sandbox(ctx, command, ".", check_risk=bool(args.get("command")))
         if failure is not None:
             return failure
         assert result is not None
@@ -212,7 +213,7 @@ class RunTests(Tool):
         header = (f"tests {'PASSED' if passed else 'FAILED'}: {payload.passed} passed, {payload.failed} failed, "
                   f"{payload.errors} errors, {payload.skipped} skipped (exit {result.exit_code})")
         return ToolResult(ok=passed, content=header + "\n" + _tail(result.stdout + result.stderr, 8000),
-                          evidence=[evidence], data=payload.model_dump())
+                          evidence=[evidence], data=payload.model_dump(), files_changed=changed)
 
 
 # --------------------------------------------------------------------------- git

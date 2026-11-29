@@ -2,14 +2,13 @@
  * Jevora IDE — workspace editor: a tabbed Monaco editor over the chat stage
  * (Antigravity-style). Files open here from run chips, the file drawer, and
  * the file tree; Ctrl+S saves through the workspace API; a textarea fallback
- * covers offline CDN failures.
+ * covers missing editor assets.
  *
- * Loaded last; overrides panels.js's single-file modal jevoraOpenEditor.
  */
 (function () {
   "use strict";
 
-  const MONACO_CDN = "https://cdn.jsdelivr.net/npm/monaco-editor@0.52.2/min";
+  const MONACO_PATH = "/vendor/monaco";
 
   function main() {
     if (!window.api) return; // app.js must have booted (same tick order)
@@ -23,8 +22,7 @@
   const toggleBtn = document.getElementById("editorToggleBtn");
   if (!host || !tabsEl || !treeHost || !workspace || !toggleBtn) return;
 
-  const state = { tabs: new Map(), active: null, monaco: null, editor: null, treeLoaded: false, ready: null,
-                  workspace: null };
+  const state = { tabs: new Map(), active: null, monaco: null, editor: null, treeWorkspace: undefined, ready: null };
 
   function el(tag, cls, text) {
     const n = document.createElement(tag);
@@ -40,13 +38,13 @@
       if (window.monaco) { resolve(true); return; }
       const link = document.createElement("link");
       link.rel = "stylesheet";
-      link.href = MONACO_CDN + "/min/vs/editor/editor.main.css";
+      link.href = MONACO_PATH + "/editor/editor.main.css";
       document.head.appendChild(link);
       const loader = document.createElement("script");
-      loader.src = MONACO_CDN + "/min/vs/loader.js";
+      loader.src = MONACO_PATH + "/loader.js";
       loader.onload = () => {
         if (!window.require) { resolve(false); return; }
-        window.require.config({ paths: { vs: MONACO_CDN + "/min/vs" } });
+        window.require.config({ paths: { vs: MONACO_PATH } });
         window.require(["vs/editor/editor.main"], () => resolve(Boolean(window.monaco)), () => resolve(false));
       };
       loader.onerror = () => resolve(false);
@@ -109,8 +107,8 @@
   }
 
   async function openTab(path, workspaceId) {
-    if (workspaceId !== undefined) state.workspace = workspaceId;
-    const wsParam = state.workspace ? `&workspace=${encodeURIComponent(state.workspace)}` : "";
+    const ws = workspaceId ?? null;
+    const wsParam = ws ? `&workspace=${encodeURIComponent(ws)}` : "";
     let tab = state.tabs.get(path + wsParam);
     const tabKey = path + wsParam;
     if (!tab) {
@@ -118,16 +116,18 @@
       try { file = await api.get(`/api/workspace/file?path=${encodeURIComponent(path)}${wsParam}`); }
       catch (e) { toast(`Could not open ${path}: ${e.message}`); return; }
       if (file.binary) { toast(`${path} is binary — use the file drawer to download it`); return; }
-      tab = { original: file.content, dirty: false, label: path.split("/").pop(), textarea: null, model: null,
-              path, ws: state.workspace };
-      state.tabs.set(tabKey, tab);
+      if (file.truncated) { toast(`${path} is too large to edit. Open it in File Preview.`); return; }
       const hasMonaco = await loadMonaco();
+      if (state.tabs.has(tabKey)) { activate(tabKey); return; }
+      tab = { original: file.content, revision: file.revision, dirty: false, label: path.split("/").pop(), textarea: null, model: null,
+              path, ws };
+      state.tabs.set(tabKey, tab);
       if (hasMonaco) {
         state.monaco = window.monaco;
         ensureEditorInstance();
         tab.model = state.monaco.editor.createModel(
-          file.content, undefined, state.monaco.Uri.file("/ws/" + path));
-        tab.model.onDidChangeModelContent(() => {
+          file.content, undefined, state.monaco.Uri.file(`/ws/${ws || "default"}/${path}`));
+        tab.model.onDidChangeContent(() => {
           tab.dirty = tab.model.getValue() !== tab.original;
           renderTabs();
         });
@@ -135,26 +135,38 @@
         const area = el("textarea", "editor-fallback");
         area.value = file.content;
         area.spellcheck = false;
+        area.addEventListener("keydown", (event) => {
+          if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s") {
+            event.preventDefault();
+            saveTab(tabKey);
+          }
+        });
         area.addEventListener("input", () => { tab.dirty = area.value !== tab.original; renderTabs(); });
         tab.textarea = area;
         host.appendChild(area);
       }
     }
-    showWorkspace();
+    showWorkspace(ws);
     activate(tabKey);
   }
 
   async function saveTab(key) {
     const tab = state.tabs.get(key);
-    if (!tab || !tab.dirty) return;
+    if (!tab || !tab.dirty || tab.saving) return;
     const value = tab.textarea ? tab.textarea.value : tab.model.getValue();
+    const query = tab.ws ? `?workspace=${encodeURIComponent(tab.ws)}` : "";
+    tab.saving = true;
     try {
-      await api.put("/api/workspace/file", { path: tab.path, content: value, workspace: tab.ws || undefined });
+      const saved = await api.put(`/api/workspace/file${query}`, {
+        path: tab.path, content: value, revision: tab.revision,
+      });
+      tab.revision = saved.revision;
       tab.original = value;
-      tab.dirty = false;
+      tab.dirty = (tab.textarea ? tab.textarea.value : tab.model?.getValue()) !== value;
       renderTabs();
-      toast(`Saved ${path}`);
+      toast(`Saved ${tab.path}`);
     } catch (e) { toast(`Save failed: ${e.message}`); }
+    finally { tab.saving = false; }
   }
 
   function saveActive() { if (state.active) saveTab(state.active); }
@@ -176,10 +188,14 @@
   }
 
   /* ---------------- file tree ---------------- */
-  async function renderTree() {
+  async function renderTree(ws) {
+    state.treeWorkspace = ws;
+    treeHost.innerHTML = "";
+    const query = ws ? `&workspace=${encodeURIComponent(ws)}` : "";
     let tree;
-    try { tree = await api.get("/api/workspace/tree?depth=8&limit=2000"); }
-    catch (e) { treeHost.innerHTML = ""; return; }
+    try { tree = await api.get(`/api/workspace/tree?depth=8&limit=2000${query}`); }
+    catch { if (state.treeWorkspace === ws) state.treeWorkspace = undefined; return; }
+    if (state.treeWorkspace !== ws) return;
     treeHost.innerHTML = "";
     treeHost.appendChild(el("div", "editor-tree-title", "FILES"));
 
@@ -188,8 +204,8 @@
         const item = el("button", "editor-tree-file", node.name);
         item.type = "button";
         item.title = node.path;
-        if ((node.path + (state.tabs.get(node.path)?.ws ? "" : "")) === state.active) item.classList.add("active");
-        item.addEventListener("click", () => openTab(node.path));
+        if (node.path + query === state.active) item.classList.add("active");
+        item.addEventListener("click", () => openTab(node.path, ws));
         container.appendChild(item);
         return;
       }
@@ -203,14 +219,14 @@
       container.appendChild(details);
     };
     (tree.children || []).forEach((child) => render(child, treeHost));
-    state.treeLoaded = true;
+
   }
 
   /* ---------------- visibility + external hooks ---------------- */
-  function showWorkspace() {
+  function showWorkspace(ws = window.jevoraWorkspaceId?.() ?? null) {
     workspace.hidden = false;
     workspace.closest(".agent-output-panel")?.classList.add("editor-mode");
-    if (!state.treeLoaded) renderTree();
+    if (state.treeWorkspace !== ws) renderTree(ws);
   }
 
   function toggle() {
@@ -224,14 +240,16 @@
   toggleBtn.addEventListener("click", toggle);
 
   /** Called from app.js on file.changed events. */
-  window.jevoraEditorFileChanged = function (path) {
-    const tab = state.tabs.get(path);
+  window.jevoraEditorFileChanged = function (path, ws) {
+    const query = ws ? `&workspace=${encodeURIComponent(ws)}` : "";
+    const tab = state.tabs.get(path + query);
     if (!tab) return;
     if (tab.dirty) { tab.stale = true; renderTabs(); return; }
-    api.get(`/api/workspace/file?path=${encodeURIComponent(path)}`)
+    api.get(`/api/workspace/file?path=${encodeURIComponent(path)}${query}`)
       .then((file) => {
-        if (file.binary) return;
+        if (file.binary || file.truncated || tab.dirty || tab.saving) return;
         tab.original = file.content;
+        tab.revision = file.revision;
         if (tab.model) { tab.model.setValue(file.content); tab.dirty = false; }
         if (tab.textarea) { tab.textarea.value = file.content; tab.dirty = false; }
         renderTabs();
@@ -239,7 +257,7 @@
       .catch(() => { /* file may be gone */ });
   };
 
-  /** Overrides panels.js's modal: files open as editor tabs. */
+  /** Open a file in the tabbed editor. */
   window.jevoraOpenEditor = function (path, workspaceId) { openTab(path, workspaceId); };
 
   function toast(msg) {

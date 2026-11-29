@@ -179,12 +179,21 @@ async def test_jev_primary_acts_when_healthy(sessions: Any) -> None:
     assert await svc.active_engine() == "Jev"
 
 
-async def test_disagreement_on_confirm_escalates(sessions: Any) -> None:
-    # Tests FAIL but Jev confirms → never confirmed: escalate.
-    svc = service(sessions, jev_mock(0.97, pick=lambda options: "confirm_done" if "confirm_done" in options
-                                                                          else options[0]))
-    outcome = await svc.verify_work(BASE, Evidence(items=[result_ev(1, failed=3), diff_ev(1)]))
-    assert outcome.result.choice == "escalate" and "disagree" in outcome.result.reason
+async def test_jev_only_answers_binary_questions_when_evidence_supports_acceptance(sessions: Any) -> None:
+    requests = []
+
+    def reject(options: list[str]) -> str:
+        requests.append(options)
+        return "no"
+
+    svc = service(sessions, jev_mock(pick=reject))
+    assert (await svc.route_model({"task": "write code"})).result.engine == "rules"
+    failed = await svc.verify_work(BASE, Evidence(items=[result_ev(1, failed=3), diff_ev(1)]))
+    assert failed.result.choice == "restart_same_agent" and failed.result.engine == "rules"
+    assert requests == []
+    rejected = await svc.verify_work(BASE, Evidence(items=[result_ev(3), diff_ev(1)]))
+    assert rejected.result.choice == "restart_same_agent" and rejected.result.engine == "jev"
+    assert requests == [["yes", "no"]]
 
 
 async def test_low_confidence_and_high_risk(sessions: Any) -> None:
@@ -194,7 +203,7 @@ async def test_low_confidence_and_high_risk(sessions: Any) -> None:
     assert outcome.result.choice == "escalate" and "below escalation threshold" in outcome.result.reason
     await svc.save_config({"escalation_threshold": 0.65})
     risky = await svc.verify_work({**BASE, "high_risk": True}, Evidence(items=[result_ev(3), diff_ev(1)]))
-    assert risky.result.engine == "rules" and risky.shadow[0].reason.endswith("high-risk action")
+    assert risky.result.engine == "rules" and risky.shadow == []
 
 
 async def test_jev_down_falls_back_to_rules(sessions: Any) -> None:

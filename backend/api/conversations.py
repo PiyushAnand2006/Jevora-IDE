@@ -38,7 +38,7 @@ class ConversationEdit(BaseModel):
 
 
 def _run_public(run: Run) -> dict[str, Any]:
-    return {"id": run.id, "status": run.status, "mode": run.mode, "task": run.task,
+    return {"id": run.id, "status": run.status, "mode": run.mode, "task": run.task, "workspace_id": run.workspace_id,
             "created_at": iso(run.created_at), "started_at": iso(run.started_at),
             "finished_at": iso(run.finished_at), "error": run.error, "cancelled": run.cancelled,
             "total_tokens": run.total_tokens, "final_output": run.final_output or "", "meta": run.meta or {}}
@@ -123,7 +123,8 @@ async def branch_conversation(conversation_id: str, body: ConversationBranch,
             if not matching:
                 raise AppError("message not found", code="message_not_found", status_code=404)
             messages = messages[:matching[0] + 1]
-        branch = Conversation(user_id=user.id, title=f"Branch: {source.title}"[:300], mode="chat")
+        branch = Conversation(user_id=user.id, title=f"Branch: {source.title}"[:300], mode="chat",
+                              project_id=source.project_id)
         session.add(branch)
         await session.flush()
         for message in messages:
@@ -149,7 +150,8 @@ async def edit_conversation_message(conversation_id: str, body: ConversationEdit
         target = messages[matching[0]]
         if target.role != "user":
             raise AppError("only user messages can be edited", code="message_not_editable", status_code=422)
-        branch = Conversation(user_id=user.id, title=f"Edit: {source.title}"[:300], mode="chat")
+        branch = Conversation(user_id=user.id, title=f"Edit: {source.title}"[:300], mode="chat",
+                              project_id=source.project_id)
         session.add(branch)
         await session.flush()
         for message in messages[:matching[0]]:

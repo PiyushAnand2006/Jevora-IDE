@@ -88,30 +88,41 @@ async def resume_run(run_id: str, user: CurrentUser, ctx: Ctx) -> dict[str, Any]
 
 @router.post("/api/runs/{run_id}/revert")
 async def revert_run(run_id: str, user: CurrentUser, ctx: Ctx) -> dict[str, Any]:
-    """Restore the workspace to the state captured before this run started."""
-    import asyncio as _asyncio
-
-    from backend.agents.workspace_state import load_snapshot, restore_snapshot
+    """Undo the recorded file changes when the workspace still matches the run result."""
+    from backend.agents.workspace_state import legacy_revert_manifest, load_snapshot, revert_run_files
 
     run = await _owned_run(ctx, user.id, run_id)
-    if run.status not in TERMINAL_STATUSES:
-        raise AppError("the run is still executing — cancel it before reverting",
+    if run.status not in TERMINAL_STATUSES or run.status == "escalated":
+        raise AppError("finish or cancel the run before reverting",
                        code="run_active", status_code=409)
     snapshot_path = ctx.settings.data_dir / "snapshots" / f"{run_id}.json.gz"
-    snapshot = await _asyncio.to_thread(load_snapshot, snapshot_path)
+    snapshot = await asyncio.to_thread(load_snapshot, snapshot_path)
     if snapshot is None:
         raise NotFound("no pre-run snapshot was kept for this run", code="no_snapshot")
-    report = await _asyncio.to_thread(restore_snapshot, snapshot)
+    meta = run.meta or {}
+    manifest = meta.get("revert_manifest")
+    skipped = meta.get("revert_skipped", [])
+    if "revert_manifest" not in meta and not meta.get("reverted"):
+        prior = await ctx.runs.diff(user.id, run_id)
+        manifest, skipped = await asyncio.to_thread(legacy_revert_manifest, snapshot, prior["diff"], prior["stats"])
+    if not manifest or meta.get("reverted"):
+        raise AppError("no safe revert data is available for this run", code="no_revert_data", status_code=409)
+    # Apply on the event loop so in-process tool writes cannot slip between validation and restore.
+    report = revert_run_files(snapshot, manifest)
+    failed = set(report["skipped"])
+    report["skipped"].extend(skipped)
 
     # Surface the reversal in the file feed (bounded) and on the run itself.
-    for rel in report["restored"][:50]:
+    for rel in (report["restored"] + report["deleted"])[:50]:
         ctx.events.publish("file.changed", user_id=user.id, data={
-            "path": rel, "change": "reverted", "run_id": run_id, "source": "revert"})
+            "path": rel, "change": "reverted", "run_id": run_id, "workspace_id": run.workspace_id, "source": "revert"})
     async with ctx.sessions() as session:
         db_run = await session.get(Run, run_id)
         if db_run is not None:
             meta = dict(db_run.meta or {})
-            meta["reverted"] = True
+            meta["reverted"] = not failed
+            meta["revert_skipped"] = skipped
+            meta["revert_manifest"] = {rel: manifest[rel] for rel in failed}
             db_run.meta = meta
             await session.commit()
     ctx.events.publish("workspace.reverted", user_id=user.id, run_id=run_id, data={

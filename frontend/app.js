@@ -223,6 +223,16 @@ document.addEventListener('DOMContentLoaded', () => {
   let webSearchStatus = { available: false, mode: 'none', reason: 'Select a configured model first.' };
   let isSidebarOpen = false; // Context & Tools panel hidden until the toolbar button opens it
   let conversationId = null;
+  let conversationProjectId = null;
+
+  function currentWorkspaceId() {
+    return conversationId ? conversationProjectId : getActiveProject()?.id || null;
+  }
+  window.jevoraWorkspaceId = currentWorkspaceId;
+
+  function workspaceQuery(workspaceId, separator = "?") {
+    return workspaceId ? `${separator}workspace=${encodeURIComponent(workspaceId)}` : "";
+  }
   let selectedAgent = null; // { id, name }
   let engineName = 'Decision';
   let features = {};
@@ -304,6 +314,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
   function setConversationId(id) {
     conversationId = id || null;
+    if (!conversationId) conversationProjectId = null;
     try {
       if (conversationId) localStorage.setItem(conversationStorageKey(), conversationId);
       else localStorage.removeItem(conversationStorageKey());
@@ -425,6 +436,7 @@ document.addEventListener('DOMContentLoaded', () => {
     try {
       await api.patch(`/api/conversations/${encodeURIComponent(id)}`,
         { project_id: target, detach_project: !target });
+      if (id === conversationId) conversationProjectId = target;
       showToast(target ? 'Chat moved into the project' : 'Chat removed from its project — now standalone');
       refreshConversationLists();
     } catch (error) { showToast(`Move failed: ${error.message}`); }
@@ -738,7 +750,10 @@ document.addEventListener('DOMContentLoaded', () => {
 
   async function loadMentionFiles() {
     try {
-      const tree = await api.get('/api/workspace/tree?depth=8&limit=2000');
+      const ws = currentWorkspaceId();
+      const tree = await api.get(`/api/workspace/tree?depth=8&limit=2000${workspaceQuery(ws, '&')}`);
+      if (ws !== currentWorkspaceId()) return [];
+      mentionState.workspace = ws;
       const paths = [];
       flattenTree(tree, paths);
       mentionState.files = paths.slice(0, 1200);
@@ -794,7 +809,7 @@ document.addEventListener('DOMContentLoaded', () => {
     if (!hit) { hideMentionPopover(); return; }
     mentionState.start = hit.start;
     mentionState.query = hit.query;
-    if (mentionState.files === null) {
+    if (mentionState.files === null || mentionState.workspace !== currentWorkspaceId()) {
       mentionPopover.hidden = false;
       mentionPopover.innerHTML = '<div class="mp-empty">Loading files…</div>';
       clearTimeout(mentionFilesTimer);
@@ -1192,6 +1207,9 @@ document.addEventListener('DOMContentLoaded', () => {
         case 'tool.result':
           if (data.ok === false) this.addEvent(event.call_id, `✗ ${data.tool}: ${(data.preview || '').slice(0, 80)}`);
           break;
+        case 'run.rework':
+          this.addEvent(event.call_id, `Retrying ${data.target}: ${data.reason}`);
+          break;
         case 'test.result':
           this.addEvent(event.call_id, `tests: ${data.passed} passed, ${data.failed} failed${data.errors ? `, ${data.errors} errors` : ''}`);
           break;
@@ -1452,12 +1470,13 @@ document.addEventListener('DOMContentLoaded', () => {
     try {
       const body = { text: prompt, mode: currentMode === 'general' ? 'research' : currentMode, model: selectedModel.key,
         web_search: currentMode === 'research' || webSearchEnabled, attachments: attachmentIds,
-        project_id: getActiveProject()?.id || null, mentions: extractMentions(prompt) };
+        project_id: currentWorkspaceId(), mentions: extractMentions(prompt) };
       if (selectedAgent) body.agent_id = selectedAgent.id;
       if (conversationId) body.conversation_id = conversationId;
       const created = await api.post('/api/runs', body);
       if (revision !== sessionRevision) return;
       if (created.conversation_id) {
+        conversationProjectId = body.project_id;
         setConversationId(created.conversation_id);
         // pin the composer's model to the freshly created chat
         saveModelFor(created.conversation_id, {
@@ -1643,7 +1662,10 @@ document.addEventListener('DOMContentLoaded', () => {
     let tree;
     let changes = { items: [] };
     try {
-      [tree, changes] = await Promise.all([api.get('/api/workspace/tree'), api.get('/api/workspace/changes?limit=30')]);
+      const workspaceId = currentWorkspaceId();
+      [tree, changes] = await Promise.all([api.get(`/api/workspace/tree${workspaceQuery(workspaceId)}`),
+        api.get(`/api/workspace/changes?limit=30${workspaceQuery(workspaceId, '&')}`)]);
+      if (workspaceId !== currentWorkspaceId() || currentDrawer !== 'files') return;
     } catch (error) { drawerBody.innerHTML = `<div class="drawer-card">Could not load the workspace: ${escapeHtml(error.message)}</div>`; return; }
     changes.items.forEach((c) => recentFiles.add(c.path));
     const empty = !(tree.children || []).length;
@@ -1672,17 +1694,20 @@ document.addEventListener('DOMContentLoaded', () => {
   async function openFile(path) {
     const viewer = $('fileViewer');
     if (!viewer) return;
+    const workspaceId = currentWorkspaceId();
+    const query = workspaceQuery(workspaceId, '&');
     try {
-      const file = await api.get(`/api/workspace/file?path=${encodeURIComponent(path)}`);
+      const file = await api.get(`/api/workspace/file?path=${encodeURIComponent(path)}${query}`);
       if (file.binary) {
-        viewer.innerHTML = `<div class="drawer-card"><strong>${escapeHtml(file.path)}</strong><div class="drawer-muted">Binary file · ${file.size} bytes · <a href="/api/workspace/file?raw=true&path=${encodeURIComponent(file.path)}" target="_blank">download</a></div></div>`;
+        viewer.innerHTML = `<div class="drawer-card"><strong>${escapeHtml(file.path)}</strong><div class="drawer-muted">Binary file · ${file.size} bytes · <a href="/api/workspace/file?raw=true&path=${encodeURIComponent(file.path)}${query}" target="_blank">download</a></div></div>`;
         return;
       }
       viewer.innerHTML = `<div class="drawer-row-between" style="margin-bottom:6px"><span class="drawer-muted"><strong>${escapeHtml(file.path)}</strong> · ${escapeHtml(file.language)} · ${file.size} bytes${file.truncated ? ' · truncated' : ''}</span>
         <button class="chip-btn" type="button" id="editFileBtn">Edit</button></div><pre></pre>`;
       viewer.querySelector('pre').textContent = file.content;
       $('editFileBtn').addEventListener('click', () => {
-        if (window.jevoraOpenEditor) { window.jevoraOpenEditor(path); return; }  // Monaco editor
+        if (file.truncated) { showToast('This preview is too large to edit'); return; }
+        if (window.jevoraOpenEditor) { window.jevoraOpenEditor(path, workspaceId); return; }  // Monaco editor
         viewer.innerHTML = `<div class="drawer-muted" style="margin-bottom:6px"><strong>${escapeHtml(file.path)}</strong></div>
           <textarea class="drawer-textarea" id="fileEditor"></textarea>
           <div style="display:flex;gap:8px;margin-top:8px"><button class="chip-btn primary" type="button" id="saveFileBtn">Save</button><button class="chip-btn" type="button" id="cancelEditBtn">Cancel</button></div>`;
@@ -1690,7 +1715,7 @@ document.addEventListener('DOMContentLoaded', () => {
         $('cancelEditBtn').addEventListener('click', () => openFile(path));
         $('saveFileBtn').addEventListener('click', async () => {
           try {
-            await api.put('/api/workspace/file', { path: file.path, content: $('fileEditor').value });
+            await api.put(`/api/workspace/file${workspaceQuery(workspaceId)}`, { path: file.path, content: $('fileEditor').value, revision: file.revision });
             showToast(`Saved ${file.path}`);
             openFile(path);
           } catch (error) { showToast(`Save failed: ${error.message}`); }
@@ -1713,11 +1738,11 @@ document.addEventListener('DOMContentLoaded', () => {
     if (!document.querySelector('link[data-xterm]')) {
       const link = document.createElement('link');
       link.rel = 'stylesheet'; link.dataset.xterm = '1';
-      link.href = 'https://cdn.jsdelivr.net/npm/@xterm/xterm@5.5.0/css/xterm.min.css';
+      link.href = '/vendor/xterm/css/xterm.min.css';
       document.head.appendChild(link);
     }
-    await loadScript('https://cdn.jsdelivr.net/npm/@xterm/xterm@5.5.0/lib/xterm.min.js');
-    await loadScript('https://cdn.jsdelivr.net/npm/@xterm/addon-fit@0.10.0/lib/addon-fit.min.js');
+    await loadScript('/vendor/xterm/lib/xterm.min.js');
+    await loadScript('/vendor/xterm-fit/addon-fit.min.js');
   }
 
   async function renderTerminalDrawer() {
@@ -1737,7 +1762,7 @@ document.addEventListener('DOMContentLoaded', () => {
     term.loadAddon(fit);
     term.open($('terminalHost'));
     fit.fit();
-    const ws = new WebSocket(wsUrl('/api/terminal', { cols: term.cols, rows: term.rows }));
+    const ws = new WebSocket(wsUrl('/api/terminal', { cols: term.cols, rows: term.rows, workspace: currentWorkspaceId() }));
     ws.onmessage = (message) => {
       const data = JSON.parse(message.data);
       if (data.type === 'stdout') term.write(data.data);
@@ -2351,6 +2376,7 @@ document.addEventListener('DOMContentLoaded', () => {
       if (modeDropdownLabel) modeDropdownLabel.textContent = currentMode.charAt(0).toUpperCase() + currentMode.slice(1);
       applyModeSurface();
       activeConversationTitle = conversation.title || 'Untitled conversation';
+      conversationProjectId = conversation.project_id || null;
       setConversationId(conversation.id);
       streamContainer.innerHTML = '';
       const unfinished = (conversation.runs || []).filter((run) => !['done', 'failed', 'cancelled', 'canceled'].includes(run.status));
@@ -2706,7 +2732,7 @@ document.addEventListener('DOMContentLoaded', () => {
         } else if (event.type === 'file.changed') {
           if (event.data.path) recentFiles.add(event.data.path);
           if (currentDrawer === 'files') refreshFilesDrawer();
-          window.jevoraEditorFileChanged?.(event.data.path);
+          window.jevoraEditorFileChanged?.(event.data.path, event.data.workspace_id);
         } else if (event.type === 'run.status' && TERMINAL.includes(event.data.status)) {
           refreshStatus();
           refreshConversationLists();

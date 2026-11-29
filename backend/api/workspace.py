@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+import hashlib
 import os
 from pathlib import Path
 from typing import Any
@@ -12,7 +14,7 @@ from pydantic import BaseModel, Field
 
 from backend.api.deps import Ctx, CurrentUser
 from backend.app_context import AppContext
-from backend.core.errors import AppError, NotFound
+from backend.core.errors import AppError, Conflict, NotFound
 from backend.core.paths import IGNORED_DIRS, WorkspaceGuard, detect_language, is_binary
 
 router = APIRouter(prefix="/api/workspace", tags=["workspace"])
@@ -35,7 +37,10 @@ async def guard_for_id(ctx: AppContext, user, workspace_id: str | None) -> Works
         ws = await session.get(_Workspace, workspace_id)
     if ws is None or ws.user_id != user.id:
         raise AppError("project not found", code="project_not_found", status_code=404)
-    return WorkspaceGuard(Path(ws.root_path))
+    root = Path(ws.root_path)
+    if not await asyncio.to_thread(root.is_dir):
+        raise NotFound("project folder is unavailable", code="project_folder_missing")
+    return WorkspaceGuard(root)
 
 
 def _node(guard: WorkspaceGuard, path: Path, depth: int, budget: list[int]) -> dict[str, Any]:
@@ -76,8 +81,9 @@ async def workspace_info(user: CurrentUser, ctx: Ctx) -> dict[str, Any]:
 
 @router.get("/tree")
 async def tree(user: CurrentUser, ctx: Ctx, path: str = Query("."), depth: int = Query(6, ge=1, le=20),
-               limit: int = Query(3000, ge=10, le=20000)) -> dict[str, Any]:
-    guard = guard_for(ctx)
+               limit: int = Query(3000, ge=10, le=20000),
+               workspace: str | None = Query(None, max_length=64)) -> dict[str, Any]:
+    guard = await guard_for_id(ctx, user, workspace)
     base = guard.resolve(path)
     if not base.exists():
         raise NotFound(f"{path} does not exist")
@@ -103,12 +109,18 @@ async def read_file(user: CurrentUser, ctx: Ctx, path: str = Query(...), raw: bo
             "truncated": truncated}
     if is_binary(data[:8192]):
         return {**base, "binary": True, "content": None, "encoding": None}
-    return {**base, "binary": False, "content": data.decode("utf-8", "replace"), "encoding": "utf-8"}
+    try:
+        content = data.decode("utf-8", errors="replace" if truncated else "strict")
+    except UnicodeDecodeError:
+        return {**base, "binary": True, "content": None, "encoding": None}
+    return {**base, "binary": False, "content": content, "encoding": "utf-8",
+            "revision": None if truncated else hashlib.sha256(data).hexdigest()}
 
 
 class FileWrite(BaseModel):
     path: str = Field(min_length=1, max_length=1000)
     content: str = Field(max_length=MAX_WRITE_BYTES)
+    revision: str | None = Field(None, pattern=r"^[a-f0-9]{64}$")
 
 
 @router.put("/file")
@@ -119,16 +131,24 @@ async def write_file(body: FileWrite, user: CurrentUser, ctx: Ctx,
     if target.is_dir():
         raise AppError(f"{body.path} is a directory", code="is_directory", status_code=422)
     existed = target.exists()
+    if body.revision is not None:
+        if not target.is_file() or target.stat().st_size > MAX_PREVIEW_BYTES:
+            raise Conflict("the file changed since it was opened")
+        with target.open("rb") as handle:
+            current = handle.read(MAX_PREVIEW_BYTES + 1)
+        if hashlib.sha256(current).hexdigest() != body.revision:
+            raise Conflict("the file changed since it was opened")
     target.parent.mkdir(parents=True, exist_ok=True)
     tmp = target.with_name(f".{target.name}.jevora-tmp")
-    tmp.write_text(body.content, encoding="utf-8", newline="")
+    content = body.content.encode("utf-8")
+    tmp.write_bytes(content)
     os.replace(tmp, target)
     rel = guard.relative(target)
     size = target.stat().st_size
     ctx.events.publish("file.changed", user_id=user.id, data={
         "path": rel, "change": "modified" if existed else "created", "size": size,
-        "language": detect_language(rel), "source": "user"})
-    return {"path": rel, "size": size, "created": not existed}
+        "language": detect_language(rel), "workspace_id": workspace, "source": "user"})
+    return {"path": rel, "size": size, "created": not existed, "revision": hashlib.sha256(content).hexdigest()}
 
 
 @router.delete("/file")
@@ -140,14 +160,17 @@ async def delete_file(user: CurrentUser, ctx: Ctx, path: str = Query(...),
         raise NotFound(f"{path} is not a file")
     target.unlink()
     rel = guard.relative(target)
-    ctx.events.publish("file.changed", user_id=user.id, data={"path": rel, "change": "deleted", "source": "user"})
+    ctx.events.publish("file.changed", user_id=user.id, data={
+        "path": rel, "change": "deleted", "workspace_id": workspace, "source": "user"})
     return {"ok": True, "path": rel}
 
 
 @router.get("/changes")
 async def changes(user: CurrentUser, ctx: Ctx, since_seq: int = Query(0, ge=0),
-                  limit: int = Query(200, ge=1, le=2000)) -> dict[str, Any]:
+                  limit: int = Query(200, ge=1, le=2000),
+                  workspace: str | None = Query(None, max_length=64)) -> dict[str, Any]:
     # Agent (run-scoped) and user file events both land in the global buffer.
-    events = [e for e in ctx.events.global_history(user.id, since_seq) if e.type == "file.changed"]
+    events = [e for e in ctx.events.global_history(user.id, since_seq)
+              if e.type == "file.changed" and e.data.get("workspace_id") == workspace]
     items = [{"seq": e.seq, "ts": e.ts, "run_id": e.run_id, "call_id": e.call_id, **e.data} for e in events[-limit:]]
     return {"items": items, "last_seq": ctx.events.last_seq}

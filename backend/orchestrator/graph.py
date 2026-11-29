@@ -86,10 +86,14 @@ def route_classify(state: GraphState) -> str:
 
 
 def route_planner(state: GraphState) -> str:
-    return "finalize" if state.get("command") == "/plan" else _worker_for(state)
+    if state.get("command") == "/plan":
+        return "finalize"
+    return "verifier" if state.get("stage_failure") == "planner" else _worker_for(state)
 
 
 def route_build_worker(state: GraphState) -> str:
+    if state.get("worker_status") == "failed" and state.get("flags", {}).get("decision_verification", True):
+        return "verifier"
     return "tester"
 
 
@@ -102,7 +106,7 @@ def route_chat(state: GraphState) -> str:
 
 
 def route_tester(state: GraphState) -> str:
-    return "verifier" if state.get("command") == "/test" else "critic"
+    return "verifier" if state.get("command") == "/test" or state.get("stage_failure") else "critic"
 
 
 def route_critic(state: GraphState) -> str:
@@ -126,15 +130,15 @@ def route_verifier(state: GraphState) -> str:
         return "escalate"
     if int(state.get("iteration", 0)) >= int(state.get("max_iterations", 6)):
         return "escalate"
-    if state.get("command") == "/test":
+    if state.get("command") == "/test" and not state.get("stage_failure"):
         return "finalize"
-    return _worker_for(state)
+    return state.get("retry_node") or _worker_for(state)
 
 
 def route_escalate(state: GraphState) -> str:
     choice = (state.get("escalation") or {}).get("choice")
     if choice in ("retry", "reassign"):
-        return _worker_for(state)
+        return state.get("retry_node") or _worker_for(state)
     return "finalize"
 
 
@@ -178,16 +182,17 @@ class Orchestrator:
         workers = ["coder", "ui_designer", "custom_agent", "chat", "researcher", "analyst"]
         graph.add_conditional_edges("classify", route_classify,
                                     ["planner", "run_command", "critic", "tester", "finalize", *workers])
-        graph.add_conditional_edges("planner", route_planner, ["finalize", *workers])
+        graph.add_conditional_edges("planner", route_planner, ["finalize", "verifier", *workers])
         for worker in BUILD_WORKERS:
-            graph.add_conditional_edges(worker, route_build_worker, ["tester"])
+            graph.add_conditional_edges(worker, route_build_worker, ["tester", "verifier"])
         graph.add_conditional_edges("chat", route_chat, ["tester", "finalize"])
         graph.add_conditional_edges("researcher", route_report_worker, ["verifier", "finalize"])
         graph.add_conditional_edges("analyst", route_report_worker, ["verifier", "finalize"])
         graph.add_conditional_edges("tester", route_tester, ["verifier", "critic"])
         graph.add_conditional_edges("critic", route_critic, ["verifier", "finalize"])
-        graph.add_conditional_edges("verifier", route_verifier, ["finalize", "escalate", *workers])
-        graph.add_conditional_edges("escalate", route_escalate, ["finalize", *workers])
+        retry_targets = ["planner", "tester", "critic", *workers]
+        graph.add_conditional_edges("verifier", route_verifier, ["finalize", "escalate", *retry_targets])
+        graph.add_conditional_edges("escalate", route_escalate, ["finalize", *retry_targets])
         graph.add_edge("run_command", "finalize")
         graph.add_edge("finalize", END)
         return graph
@@ -216,8 +221,9 @@ class Orchestrator:
         if run.workspace_id:
             async with self.app.sessions() as session:
                 ws = await session.get(Workspace, run.workspace_id)
-            if ws is not None and ws.user_id == run.user_id and await asyncio.to_thread(Path(ws.root_path).exists):
+            if ws is not None and ws.user_id == run.user_id and await asyncio.to_thread(Path(ws.root_path).is_dir):
                 return Path(ws.root_path)
+            raise RuntimeError("the selected project folder is unavailable")
         return self.app.settings.workspace_root
 
     async def _build_context(self, run: Run, handle: RunHandle, fresh: bool) -> RunContext:
@@ -243,7 +249,7 @@ class Orchestrator:
             return outcome.result.choice
 
         rc = RunContext(app=self.app, run_id=run.id, user_id=run.user_id, mode=run.mode, task=run.task,
-                        recorder=handle.recorder, scope=scope, workspace=workspace,
+                        recorder=handle.recorder, scope=scope, workspace=workspace, workspace_id=run.workspace_id,
                         model_override=run.model_override, snapshot=snapshot, flags=flags, route_fn=route_fn)
         self._contexts[run.id] = rc
         return rc

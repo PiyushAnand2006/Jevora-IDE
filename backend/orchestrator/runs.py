@@ -13,7 +13,7 @@ from backend.conversations import owned_conversation, save_message
 from backend.core.errors import AppError, Conflict, NotFound
 from backend.core.events import EventBus
 from backend.core.ids import iso, new_id, utcnow
-from backend.db.models import AgentCall, Artifact, Conversation, Decision, EscalationRequest, Run
+from backend.db.models import AgentCall, Artifact, Conversation, Decision, EscalationRequest, Run, Workspace
 from backend.orchestrator.approvals import ApprovalBroker
 from backend.orchestrator.executor import RunExecutor
 from backend.orchestrator.recorder import RunRecorder
@@ -90,7 +90,9 @@ class RunService:
         run = Run(id=new_id("run_"), user_id=user_id, mode=mode, task=text, command=command,
                   model_override=None if (model or "auto").lower() == "auto" else model,
                   attachments=list(attachments or []), agent_id=agent_id, conversation_id=conversation_id,
-                  workspace_id=workspace_id, status="queued", meta=meta or {})
+                  workspace_id=workspace_id, status="queued",
+                  meta={key: value for key, value in (meta or {}).items()
+                        if key not in {"revert_manifest", "revert_skipped", "reverted"}})
         if mentions:
             run.meta = {**(run.meta or {}), "mentions": [str(m)[:200] for m in mentions][:10]}
         async with self.sessions() as session:
@@ -104,9 +106,11 @@ class RunService:
                 session.add(conversation)
                 await session.flush()
             run.conversation_id = conversation.id
-            # A run inside a project works in that project's folder (if it has one).
-            if project_id and not workspace_id:
-                run.workspace_id = project_id
+            run.workspace_id = conversation.project_id or workspace_id
+            if run.workspace_id:
+                ws = await session.get(Workspace, run.workspace_id)
+                if ws is None or ws.user_id != user_id:
+                    raise NotFound("project not found", code="project_not_found")
             conversation.updated_at = utcnow()
             await save_message(session, conversation, run.id, "user", text)
             session.add(run)

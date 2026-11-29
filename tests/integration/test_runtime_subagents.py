@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 
+import pytest
 from sqlalchemy import select
 
 from backend.agents.pool import RunBudget
@@ -202,6 +203,27 @@ async def test_text_mode_fallback_for_models_without_tools(harness: AppHarness, 
     assert result.status == "done" and (rc.workspace / "t.txt").read_text() == "text mode"
 
 
+async def test_text_tool_fallback_preserves_completed_native_turns(harness: AppHarness, mock_llm: MockLLM) -> None:
+    await add_mock_provider(harness.client, mock_llm)
+
+    def rules(turn: Turn) -> MockReply:
+        if turn.has_tools and turn.step == 0:
+            return MockReply(tool_calls=[{
+                "id": "first-write", "name": "write_file", "arguments": {"path": "first.txt", "content": "native"},
+            }])
+        if turn.has_tools:
+            return MockReply(status=400)
+        assert not any(message["role"] == "tool" or message.get("tool_calls") for message in turn.messages)
+        assert any("Result of write_file" in message.get("content", "") for message in turn.messages)
+        return MockReply(content="Finished after switching formats")
+
+    mock_llm.handler = Brain().on(rules)
+    rc = await make_run_context(harness.ctx)
+    result = await harness.ctx.runtime.run_agent(rc, template("coder"), "Write one file")
+    assert result.status == "done" and result.tool_calls == 1
+    assert (rc.workspace / "first.txt").read_bytes() == b"native"
+
+
 async def test_inline_json_tool_call_from_local_models(harness: AppHarness, mock_llm: MockLLM) -> None:
     await add_mock_provider(harness.client, mock_llm)
     mock_llm.replies('{"name": "write_file", "parameters": {"path": "j.txt", "content": "inline"}}', "done")
@@ -232,3 +254,42 @@ async def test_workspace_memory_retrieval(harness: AppHarness, mock_llm: MockLLM
     await harness.ctx.memory.index_workspace(harness.ctx.local_user_id, ws)
     snippets = await harness.ctx.memory.search_workspace(harness.ctx.local_user_id, ws, "invoice total")
     assert snippets and snippets[0].source.startswith("file:billing.py")
+
+
+@pytest.mark.parametrize("fixes_error", [True, False])
+async def test_subagent_retries_before_returning_to_parent(
+    harness: AppHarness, mock_llm: MockLLM, fixes_error: bool,
+) -> None:
+    await add_mock_provider(harness.client, mock_llm)
+    attempts = []
+    parent_results = []
+
+    def rules(turn: Turn) -> MockReply | None:
+        if turn.role == "coder" and "parent delegation" in turn.task:
+            if turn.step == 0:
+                return tools_reply(call("spawn_subagent", template="coder", task="repair delegated code"))
+            parent_results.extend(turn.tool_results())
+            return MockReply(content="parent done")
+        if turn.role == "coder":
+            if turn.step == 0:
+                attempts.append(turn.task)
+                value = "correct" if fixes_error and len(attempts) > 1 else "wrong"
+                return tools_reply(call("write_file", path="child.py", content=(
+                    f"value = {value!r}\n")), call("write_file", path="test_child.py", content=(
+                    "from child import value\ndef test_value():\n    assert value == 'correct'\n")))
+            if turn.step == 1:
+                return tools_reply(call("run_tests"))
+            return MockReply(content="I finished")
+        return None
+
+    Brain().on(rules).install(mock_llm)
+    rc = await make_run_context(harness.ctx)
+    result = await harness.ctx.runtime.run_agent(rc, template("coder"), "parent delegation")
+    expected = 2 if fixes_error else 3
+    verdict = "ACCEPTED" if fixes_error else "NOT ACCEPTED"
+    assert any(f": {verdict} after {expected} attempt(s)." in value for value in parent_results), parent_results
+    assert result.status == ("done" if fixes_error else "failed"), result.error
+    assert len(attempts) == expected and "test_value" in attempts[1]
+    rows = await calls_for(harness, rc.run_id)
+    parent = next(row for row in rows if row.parent_call_id is None)
+    assert len([row for row in rows if row.parent_call_id == parent.id]) == expected

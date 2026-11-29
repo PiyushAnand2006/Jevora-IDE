@@ -39,10 +39,13 @@ jobs:
           node-version: '20'
 
       - name: Install desktop deps
-        run: npm install --ignore-scripts
+        run: npm ci --ignore-scripts
 
       - name: Syntax-check shell sources
         run: node --check electron/main.js && node --check electron/backend.js && node --check electron/preload.js && node --check frontend/app.js && node --check frontend/editor.js && node --check frontend/panels.js && node --check frontend/settings.js && node --check frontend/shell.js
+
+      - name: Frontend behavior
+        run: node --test frontend/conversations.test.cjs
 
   e2e:
     runs-on: windows-latest
@@ -61,6 +64,13 @@ jobs:
 
       - name: Install Playwright Chromium
         run: python -m playwright install chromium
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+
+      - run: npm ci --ignore-scripts
 
       - name: Frontend e2e
         # -m "not docker": the Docker criterion needs a Linux-container daemon;

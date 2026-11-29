@@ -16,6 +16,7 @@ from typing import Any
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 
 from backend.api.deps import ws_user
+from backend.api.workspace import guard_for_id
 from backend.app_context import AppContext
 from backend.core.errors import AppError
 from backend.core.logging import get_logger
@@ -44,7 +45,8 @@ async def terminal(websocket: WebSocket) -> None:
     cols = _int(websocket.query_params.get("cols"), 120, 20, 500)
     rows = _int(websocket.query_params.get("rows"), 32, 5, 200)
     try:
-        sandbox = await ctx.sandboxes.for_terminal(user.id, ctx.settings.workspace_root,
+        guard = await guard_for_id(ctx, user, websocket.query_params.get("workspace"))
+        sandbox = await ctx.sandboxes.for_terminal(user.id, guard.root,
                                                    websocket.query_params.get("vm_id") or None)
         argv, cwd, env = sandbox.pty_argv()
         pty: PtySession = await asyncio.to_thread(spawn_pty, argv, cwd, env, cols, rows)

@@ -95,7 +95,7 @@ def _reader(stream: object, name: str, sink: list[str], limit: int, on_output: O
         sink.append(tail)
 
 
-def _blocking_run(argv: list[str], cwd: str | None, env: dict[str, str] | None, timeout: float | None,
+def _blocking_run(argv: list[str] | str, cwd: str | None, env: dict[str, str] | None, timeout: float | None,
                   stdin_text: str | None, on_output: OutputCallback | None, max_output: int,
                   handle: ProcHandle) -> ProcResult:
     started = time.monotonic()
@@ -143,11 +143,11 @@ def _blocking_run(argv: list[str], cwd: str | None, env: dict[str, str] | None, 
                       truncated=flags["truncated"])
 
 
-async def run_process(argv: list[str], *, cwd: str | Path | None = None, env: dict[str, str] | None = None,
+async def run_process(argv: list[str] | str, *, cwd: str | Path | None = None, env: dict[str, str] | None = None,
                       timeout: float | None = None, stdin: str | None = None,
                       on_output: OutputCallback | None = None, max_output: int = 2_000_000,
                       handle: ProcHandle | None = None) -> ProcResult:
-    """Run ``argv`` without a shell. Cancelling the awaiting task kills the process tree."""
+    """Launch an argv or Windows command line directly. Cancellation kills the process tree."""
     handle = handle or ProcHandle()
     loop = asyncio.get_running_loop()
     future = loop.run_in_executor(_POOL, _blocking_run, argv, str(cwd) if cwd else None, env, timeout, stdin,

@@ -76,6 +76,9 @@ async def test_run_command_and_blocked_commands(harness: AppHarness) -> None:
     ctx = await tool_ctx(harness)
     ok = await invoke(harness, ctx, "run_command", command="echo jevora-hello")
     assert ok.ok and "jevora-hello" in ok.content
+    quoted = await invoke(harness, ctx, "run_command",
+                          command='python -c "import sys; print(sys.argv[1])" "two words"')
+    assert quoted.ok and "two words" in quoted.content.splitlines()
     evidence = Evidence(items=ok.evidence)
     assert evidence.latest("execution_log").exit_code == 0
     blocked = await invoke(harness, ctx, "run_command", command="rm -rf /")
@@ -83,7 +86,7 @@ async def test_run_command_and_blocked_commands(harness: AppHarness) -> None:
     failing = await invoke(harness, ctx, "run_command", command="exit 3")
     assert not failing.ok and failing.data["exit_code"] == 3
     created = await invoke(harness, ctx, "run_command", command="echo made > made_by_cmd.txt")
-    assert created.ok
+    assert created.ok and created.files_changed == ["made_by_cmd.txt"]
     changed = [e for e in harness.ctx.events.history(ctx.run_id) if e.type == "file.changed"]
     assert any(e.data["path"] == "made_by_cmd.txt" for e in changed)
     output = [e for e in harness.ctx.events.history(ctx.run_id) if e.type == "terminal.output"]
@@ -92,8 +95,8 @@ async def test_run_command_and_blocked_commands(harness: AppHarness) -> None:
 
 async def test_run_command_timeout(harness: AppHarness) -> None:
     ctx = await tool_ctx(harness)
-    command = "ping -n 30 127.0.0.1 > NUL" if sys.platform == "win32" else "sleep 30"
-    result = await invoke(harness, ctx, "run_command", command=command, timeout=1)
+    (ctx.workspace / "delay.py").write_text("import time\ntime.sleep(30)\n", encoding="utf-8")
+    result = await invoke(harness, ctx, "run_command", command="python delay.py", timeout=2)
     assert not result.ok and result.data["timed_out"] is True
 
 

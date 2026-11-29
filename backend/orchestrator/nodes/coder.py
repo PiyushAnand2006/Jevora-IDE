@@ -56,6 +56,8 @@ async def build_worker(o: Orchestrator, state: GraphState, template_name: str) -
     files = list(dict.fromkeys([*state.get("files_changed", []), *result.files_changed]))
     return {"worker_output": result.output, "worker_status": result.status, "worker_error": result.error,
             "worker_call_id": result.call_id, "files_changed": files, "evidence": dump_evidence(result.evidence),
+            "worker_evidence": dump_evidence(result.evidence), "reviewed": False,
+            "tester_files": sorted(set(state.get("tester_files", [])) - set(result.files_changed)),
             "worker_attempts": state.get("worker_attempts", 0) + 1}
 
 

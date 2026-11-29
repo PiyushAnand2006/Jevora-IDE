@@ -294,13 +294,13 @@
       if (changed) {
         // Undo everything this run wrote, back to the pre-run snapshot.
         const revert = el("button", "jv-btn jv-btn-danger", "Revert these changes");
-        revert.title = "Restore the workspace to the state captured before this run";
+        revert.title = "Undo the recorded changes in this run";
         revert.addEventListener("click", async () => {
-          if (!window.confirm("Restore the workspace to the state before this run? Files the run created are deleted; edited files are restored.")) return;
+          if (!window.confirm("Undo the recorded file changes from this run? Jevora will stop if any of those files changed since the run.")) return;
           try {
             const r = await tryApi("POST", `/api/runs/${runId}/revert`);
             toast(`Reverted: ${r.restored.length} restored, ${r.deleted.length} deleted` +
-              (r.skipped.length ? `, ${r.skipped.length} skipped (binary/locked)` : ""));
+              (r.skipped.length ? `, ${r.skipped.length} skipped` : ""));
             closeModal();
           } catch (e) { toast("Revert failed: " + e.message); }
         });
@@ -315,65 +315,6 @@
         pre.appendChild(el("div", "jv-diff-line " + cls, line || " "));
       });
       body.appendChild(pre);
-    });
-  };
-
-  /* ================= Monaco file editor ================= */
-
-  let monacoLoaded = false;
-  function loadMonaco() {
-    return new Promise((resolve) => {
-      if (window.monaco) { monacoLoaded = true; resolve(true); return; }
-      if (monacoLoaded) { resolve(Boolean(window.monaco)); return; }
-      const s = document.createElement("script");
-      s.src = "https://cdn.jsdelivr.net/npm/monaco-editor@0.52.2/min/vs/loader.js";
-      s.onload = () => {
-        if (!window.require) { resolve(false); return; }
-        window.require.config({ paths: { vs: "https://cdn.jsdelivr.net/npm/monaco-editor@0.52.2/min/vs" } });
-        window.require(["vs/editor/editor.main"], () => { monacoLoaded = true; resolve(true); },
-          () => resolve(false));
-      };
-      s.onerror = () => resolve(false);
-      document.head.appendChild(s);
-      setTimeout(() => resolve(Boolean(window.monaco)), 8000);
-    });
-  }
-
-  window.jevoraOpenEditor = async function (path) {
-    openModal("Edit — " + path, async (body) => {
-      body.appendChild(el("div", "jv-muted", "Loading file…"));
-      let content = "";
-      try { content = await tryApi("GET", `/api/workspace/file?path=${encodeURIComponent(path)}`); }
-      catch (e) { body.lastChild.textContent = "Could not read the file: " + e.message; return; }
-      body.innerHTML = "";
-      const holder = el("div", "jv-editor");
-      body.appendChild(holder);
-      const save = el("button", "jv-btn", "Save");
-      save.disabled = true;
-      body.appendChild(save);
-      let editor = null, textarea = null;
-      const hasMonaco = await loadMonaco();
-      if (hasMonaco) {
-        editor = window.monaco.editor.create(holder, {
-          value: content, automaticLayout: true, minimap: { enabled: false },
-          fontSize: 13, theme: "vs-dark",
-        });
-        editor.onDidChangeModelContent(() => { save.disabled = false; });
-      } else {
-        textarea = document.createElement("textarea");
-        textarea.className = "jv-textarea";
-        textarea.value = content;
-        textarea.addEventListener("input", () => { save.disabled = false; });
-        holder.appendChild(textarea);
-      }
-      save.addEventListener("click", async () => {
-        const value = editor ? editor.getValue() : textarea.value;
-        try {
-          await tryApi("PUT", "/api/workspace/file", { path, content: value });
-          save.disabled = true;
-          toast("Saved " + path);
-        } catch (e) { toast("Save failed: " + e.message); }
-      });
     });
   };
 

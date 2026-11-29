@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import os
 import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -17,9 +18,11 @@ from backend.sandbox.base import ExecResult, Sandbox
 from backend.sandbox.netfilter import DomainAllowProxy
 
 
-def shell_argv(command: str) -> list[str]:
+def shell_argv(command: str) -> list[str] | str:
     if sys.platform == "win32":
-        return [os.environ.get("COMSPEC", "cmd.exe"), "/d", "/s", "/c", command]
+        prefix = subprocess.list2cmdline([os.environ.get("COMSPEC", "cmd.exe"), "/d", "/s", "/c"])
+        # cmd strips one outer pair of quotes. Python argv escaping would alter the inner quotes.
+        return f'{prefix} "{command}"'
     return ["/bin/sh", "-c", command]
 
 

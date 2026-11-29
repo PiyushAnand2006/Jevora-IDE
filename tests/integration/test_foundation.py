@@ -57,3 +57,28 @@ def test_migration_upgrade_preserves_data(tmp_path: Path) -> None:
     downgrade_sync(url, "0001")
     assert "llm_calls" not in inspect(engine).get_table_names()
     engine.dispose()
+
+
+def test_desktop_connection_requires_key_and_same_origin(tmp_path: Path) -> None:
+    import pytest
+    from fastapi.testclient import TestClient
+    from starlette.websockets import WebSocketDisconnect
+
+    from backend.main import create_app
+    from tests.conftest import make_settings
+
+    settings = make_settings(tmp_path, desktop_session_key="test-desktop-key")
+    headers = {"X-Jevora-Desktop": "test-desktop-key", "Origin": "http://testserver"}
+    with TestClient(create_app(settings)) as client:
+        assert client.get("/api/auth/me").status_code == 403
+        assert client.get("/api/auth/me", headers=headers).status_code == 200
+        with (pytest.raises(WebSocketDisconnect) as missing,
+              client.websocket_connect("/api/terminal", headers={"Origin": "http://testserver"})):
+            pass
+        assert missing.value.code == 1008
+        with (pytest.raises(WebSocketDisconnect) as foreign,
+              client.websocket_connect("/api/terminal", headers={**headers, "Origin": "https://other.invalid"})):
+            pass
+        assert foreign.value.code == 1008
+        with client.websocket_connect("/api/events", headers=headers):
+            pass

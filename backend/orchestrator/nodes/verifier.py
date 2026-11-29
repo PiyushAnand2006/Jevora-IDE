@@ -42,10 +42,17 @@ def feedback_from(evidence: Evidence, reason: str) -> str:
     elif evidence.latest("diff") is not None:
         parts.append("No test run was recorded. Add tests and run them with run_tests.")
     diff = evidence.latest("diff")
-    if diff is not None and diff.files_changed == 0:
-        parts.append("No files were changed in the workspace. Make the required changes with the file tools.")
+    if diff is not None:
+        if diff.files_changed == 0:
+            parts.append("No files were changed in the workspace. Make the required changes with the file tools.")
+        elif diff.files:
+            parts.append("Files in the current diff: " + ", ".join(diff.files[:15]))
+    executed = evidence.latest("execution_log")
+    if executed is not None and (executed.timed_out or executed.exit_code != 0):
+        parts.append(f"Command `{executed.command}` failed (exit {executed.exit_code}):\n"
+                     + (executed.stderr_tail or executed.stdout_tail)[-1500:])
     lint = evidence.latest("lint")
-    if lint is not None and lint.errors:
+    if lint is not None and (lint.errors or lint.exit_code == 1):
         parts.append(f"Lint ({lint.tool}) reported {lint.errors} errors:\n{lint.output_tail[-1500:]}")
     screen = evidence.latest("screenshot")
     if screen is not None:
@@ -87,32 +94,48 @@ async def verifier(o: Orchestrator, state: GraphState) -> dict[str, Any]:
 
     tests_required = bool(state.get("requires_tests")) and (
         state.get("flags", {}).get("iterative_tester", True) or evidence.latest("test_result") is not None)
+    stage = state.get("stage_failure")
+    retry_node = "tester" if state.get("command") == "/test" else stage
+    target = retry_node or "worker"
+    previous_target = state.get("retry_target") or "worker"
+    same_failures = int(state.get("same_agent_failures", 0)) if target == previous_target else 0
     features = {
         "mode": mode, "iteration": iteration, "max_iterations": ceiling,
-        "same_agent_failures": int(state.get("same_agent_failures", 0)),
+        "same_agent_failures": same_failures,
         "requires_tests": tests_required,
         "requires_changes": bool(state.get("requires_changes", mode == "build")),
-        "agent_status": state.get("worker_status"), "high_risk": high_risk(evidence),
+        "agent_status": "failed" if stage else state.get("worker_status"), "high_risk": high_risk(evidence),
+        "failed_stage": stage,
         "command": state.get("command"),
     }
-    outcome = await decisions.verify_work(features, evidence, recorder=rc.recorder,
-                                          call_id=state.get("worker_call_id"))
+    call_id = state.get("stage_call_id") if stage else state.get("worker_call_id")
+    outcome = await decisions.verify_work(features, evidence, recorder=rc.recorder, call_id=call_id)
     result = outcome.result
     verification = {"type": "verification", "choice": result.choice, "confidence": result.confidence,
                     "engine": result.engine, "reason": result.reason, "decision_id": outcome.decision_id}
     await rc.recorder.update_run(iteration_count=iteration + 1)
     if result.choice == "confirm_done":
         return {"verification": verification, "escalation": None}
+    feedback = feedback_from(evidence, result.reason)
+    if stage:
+        feedback = f"{stage} stage failed: {state.get('stage_error') or result.reason}\n{feedback}"
+    elif state.get("worker_error"):
+        feedback = f"Execution error: {state['worker_error']}\n{feedback}"
     updates: dict[str, Any] = {"verification": verification, "iteration": iteration + 1, "escalation": None,
-                               "feedback": feedback_from(evidence, result.reason)}
+                               "feedback": feedback, "retry_node": retry_node, "retry_target": target,
+                               "same_agent_failures": same_failures, "stronger": False}
     if result.choice == "restart_same_agent":
-        updates["same_agent_failures"] = int(state.get("same_agent_failures", 0)) + 1
+        updates["same_agent_failures"] = same_failures + 1
     elif result.choice == "reassign_new_agent":
         updates["same_agent_failures"] = 0
         updates["stronger"] = True
     if result.choice == "escalate" or iteration + 1 >= ceiling:
         updates["escalation"] = {"reason": result.reason if result.choice == "escalate" else
                                  f"iteration ceiling ({ceiling}) reached: {result.reason}"}
+    else:
+        role = retry_node or state.get("worker_node") or ("coder" if mode == "build" else mode)
+        rc.recorder.emit("run.rework", {"target": role, "reason": result.reason, "iteration": iteration + 1},
+                         call_id=call_id)
     return updates
 
 
@@ -131,7 +154,7 @@ async def escalate(o: Orchestrator, state: GraphState) -> dict[str, Any]:
                     "with the same agent, reassign to a stronger model, or abort?")
         esc_id = await rc.recorder.open_escalation(
             question=question, options=ESCALATION_OPTIONS, kind="decision", decision_id=decision_id,
-            call_id=state.get("worker_call_id"),
+            call_id=state.get("stage_call_id") or state.get("worker_call_id"),
             context={"reason": reason, "iteration": state.get("iteration", 0), "verification": verification})
         summary = (state.get("worker_output") or "").strip()
         await set_status(o, state, "escalated", final_output=(

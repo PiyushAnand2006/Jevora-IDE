@@ -2,12 +2,13 @@
 
 Policy, per decision:
 1. The RulesEngine always runs (deterministic safety net, cold-start engine).
-2. The primary (Jev) runs when available. It may *act* only if its schema is ``validated``, its
+2. Jev is consulted at completion checkpoints with supporting evidence. It may *act* only if
+   its schema is ``validated``, its
    confidence clears its per-schema threshold, and the decision is not high-risk. Otherwise its
    verdict is logged in **shadow** mode and not acted on.
 3. Otherwise the fallback chain decides: Rules.
-4. Verification safety: if the acting engine is not Rules and it disagrees with Rules about
-   ``confirm_done`` → escalate. A model can never confirm work that the evidence rules reject.
+4. Failed evidence goes directly to the local retry policy. An eligible negative Jev verdict
+   requests revision, bounded by the same orchestration limits.
 5. If the acting confidence is below the user-escalation threshold → escalate (for schemas that
    have an ``escalate`` option); routing falls back to the rules/default category instead.
 Every engine verdict (acted or shadow) is logged with the state it saw, for evaluation/fine-tuning.
@@ -213,7 +214,8 @@ class DecisionService:
             return None
 
     async def decide(self, question: DecisionQuestion, evidence: Evidence | None = None, *,
-                     recorder: RunRecorder | None = None, call_id: str | None = None) -> DecisionOutcome:
+                     recorder: RunRecorder | None = None, call_id: str | None = None,
+                     use_jev: bool = True) -> DecisionOutcome:
         started = time.perf_counter()
         cfg = self.config if recorder is None else await self.get_config(recorder.user_id)
         schema = question.type
@@ -222,8 +224,12 @@ class DecisionService:
         acting: DecisionResult | None = None
         fallback_used = False
 
-        primary = self.engine(cfg.primary)
-        if primary is not None and primary is not self.rules:
+        # A classifier cannot repair a failed check or route work. The rules own those decisions.
+        eligible = (use_jev and not question.high_risk and evidence is not None and bool(evidence.items)
+                    and ((schema == "verification" and rules_result.choice == "confirm_done")
+                         or (schema == "completion" and rules_result.choice == "complete")))
+        primary = self.engine(cfg.primary) if eligible else self.rules
+        if primary is self.jev and (cfg.validated.get(schema, False) or cfg.shadow_enabled):
             primary_result = await self._timed_engine(primary, question, evidence)
             if primary_result is not None:
                 trusted = (cfg.validated.get(schema, False) and not question.high_risk
@@ -241,11 +247,13 @@ class DecisionService:
             fallback_used = primary is not None and primary is not self.rules
             for name in cfg.fallbacks:
                 engine = self.engine(name)
-                if engine is None:
+                if engine is None or not eligible or engine is primary:
                     continue
                 if engine is self.rules:
                     acting = rules_result
                     break
+                if not cfg.validated.get(schema, False):
+                    continue
                 result = await self._timed_engine(engine, question, evidence)
                 if result is not None and result.confidence >= cfg.threshold(engine.name, schema):
                     acting = result
@@ -261,9 +269,9 @@ class DecisionService:
         acting_result.fallback_used = fallback_used
         options = SCHEMA_CHOICES[schema]
 
-        # 4. Safety: a model can never confirm work the evidence rules reject (and vice versa).
+        # A disagreement involving a positive model verdict can never override the evidence.
         if (schema == "verification" and acting_result.engine != "rules" and cfg.escalate_on_disagreement
-                and (acting_result.choice == "confirm_done") != (rules_result.choice == "confirm_done")):
+                and acting_result.choice == "confirm_done" and rules_result.choice != "confirm_done"):
             acting_result = DecisionResult(type=schema, choice="escalate", confidence=round(1 - abs(
                 acting_result.confidence - rules_result.confidence) / 2, 4),
                 scores_per_option=distribution(list(options), "escalate", 0.6), engine=f"{acting_result.engine}+rules",

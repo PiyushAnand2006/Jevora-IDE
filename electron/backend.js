@@ -18,6 +18,7 @@
 //     127.0.0.1:<port>, plain http — localhost-only by construction, so no
 //     SSRF surface exists here.
 
+const { randomBytes } = require("node:crypto");
 const { spawn } = require("node:child_process");
 const http = require("node:http");
 const fs = require("node:fs");
@@ -69,6 +70,7 @@ class BackendManager extends EventEmitter {
   constructor({ userDataDir }) {
     super();
     this.userDataDir = userDataDir;
+    this.sessionKey = randomBytes(32).toString("hex");
     this.proc = null;
     this.port = null;
     this.state = "stopped"; // stopped | starting | ready | error
@@ -105,6 +107,7 @@ class BackendManager extends EventEmitter {
     const sharedEnv = {
       JEVORA_HOST: "127.0.0.1",
       JEVORA_PORT: String(port),
+      DESKTOP_SESSION_KEY: this.sessionKey,
       DATA_DIR: effDataDir,
       WORKSPACE_ROOT: process.env.WORKSPACE_ROOT ?? path.join(userDataDir, "workspace"),
       DATABASE_URL: process.env.DATABASE_URL ?? `sqlite+aiosqlite:///${effDataDir.replace(/\\/g, "/")}/jevora.db`,
@@ -146,10 +149,6 @@ class BackendManager extends EventEmitter {
         // browser control ships with the app: bundled Chromium for playwright
         PLAYWRIGHT_BROWSERS_PATH:
           process.env.PLAYWRIGHT_BROWSERS_PATH ?? path.join(process.resourcesPath || "", "pw-browsers"),
-        // consumer installs have no Docker; agents and the terminal run on the
-        // host (documented trade-off). Docker takes over automatically when the
-        // daemon is present.
-        LOCAL_UNSAFE_EXEC: process.env.LOCAL_UNSAFE_EXEC ?? "true",
       },
     };
   }
@@ -200,16 +199,15 @@ class BackendManager extends EventEmitter {
     return new Promise((resolve) => {
       const attempt = () => {
         if (this.stopping || !this.proc || Date.now() > deadline) return resolve(false);
-        const url = `http://127.0.0.1:${this.port}/api/system/health`;
-        const req = http.get(url, { timeout: 2000 }, (res) => {
+        const url = `http://127.0.0.1:${this.port}/api/system/health?probe=false`;
+        const req = http.get(url, { timeout: 8000, headers: { "X-Jevora-Desktop": this.sessionKey } }, (res) => {
           res.resume();
           if (res.statusCode === 200) resolve(true);
           else retry();
         });
         req.on("error", retry);
         req.on("timeout", () => {
-          req.destroy();
-          retry();
+          req.destroy(new Error("health check timed out"));
         });
       };
       const retry = () => {

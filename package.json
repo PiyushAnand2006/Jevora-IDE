@@ -1,7 +1,7 @@
 {
   "name": "jevora-ide",
   "productName": "Jevora IDE",
-  "version": "0.5.4",
+  "version": "0.5.5",
   "description": "Jevora IDE desktop shell — agent-native IDE backend (FastAPI) wrapped in Electron, with auto-update via GitHub releases",
   "main": "electron/main.js",
   "private": true,
@@ -37,8 +37,24 @@
         "to": "frontend"
       },
       {
-        "from": ".pw-browsers/chromium_headless_shell-1248",
-        "to": "pw-browsers/chromium_headless_shell-1248"
+        "from": "node_modules/monaco-editor/min/vs",
+        "to": "frontend/vendor/monaco",
+        "filter": ["**/*", "!**/*.map"]
+      },
+      {
+        "from": "node_modules/@xterm/xterm",
+        "to": "frontend/vendor/xterm",
+        "filter": ["css/xterm.css", "lib/xterm.js"]
+      },
+      {
+        "from": "node_modules/@xterm/addon-fit/lib",
+        "to": "frontend/vendor/xterm-fit",
+        "filter": ["addon-fit.js"]
+      },
+      {
+        "from": ".pw-browsers",
+        "to": "pw-browsers",
+        "filter": ["chromium_headless_shell-*/**/*"]
       },
       {
         "from": "build/icon.png",
@@ -78,7 +94,10 @@
     }
   },
   "dependencies": {
-    "electron-updater": "^6.8.11"
+    "@xterm/addon-fit": "0.10.0",
+    "@xterm/xterm": "5.5.0",
+    "electron-updater": "^6.8.11",
+    "monaco-editor": "0.52.2"
   },
   "devDependencies": {
     "electron": "^33.2.0",

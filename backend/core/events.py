@@ -24,7 +24,7 @@ log = get_logger(__name__)
 
 EVENT_TYPES = frozenset({
     "run.status", "run.created", "run.deleted", "agent.started", "agent.finished", "agent.failed",
-    "subagent.spawned", "token.delta", "token.reset", "tool.call", "tool.result", "file.changed",
+    "subagent.spawned", "run.rework", "token.delta", "token.reset", "tool.call", "tool.result", "file.changed",
     "terminal.output", "test.result", "artifact.created", "decision.made", "escalation.requested",
     "escalation.resolved", "vault.written", "agents.status", "plan.created", "error", "heartbeat",
 })

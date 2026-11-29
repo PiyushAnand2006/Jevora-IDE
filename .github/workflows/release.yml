@@ -29,7 +29,7 @@ jobs:
 
       - name: Install desktop dependencies
         run: |
-          npm install
+          npm ci
           python -m playwright install chromium
 
       - name: Stage bundled browsers for packaging
@@ -37,15 +37,13 @@ jobs:
           New-Item -ItemType Directory -Force -Path .pw-browsers | Out-Null
           Copy-Item "$env:LOCALAPPDATA\ms-playwright\*" .pw-browsers -Recurse -Force
 
-      - name: Run tests
-        # no DATABASE_URL: tests use their own per-test SQLite; the two
-        # environment-dependent tests are deselected (they are exercised by CI
-        # on every push); a tag build must not be blocked by them
-        run: >
-          python -m pytest tests -q --ignore=tests/e2e --ignore=tests/integration/test_docker_sandbox.py
-          --deselect tests/integration/test_tools.py::test_risky_command_requires_approval
-          --timeout=300
-        continue-on-error: true
+      - name: Run release checks
+        run: |
+          python -m ruff check backend tests
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node --test frontend/conversations.test.cjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m pytest tests -q -m "not docker" --ignore=tests/integration/test_docker_sandbox.py --timeout=300
 
       - name: Build backend + installers
         # --publish never: electron-builder would otherwise try to publish on a
@@ -53,6 +51,22 @@ jobs:
         run: npm run dist -- --publish never
         env:
           PLAYWRIGHT_BROWSERS_PATH: ${{ github.workspace }}\.pw-browsers
+
+      - name: Smoke-test the Windows installer and installed app
+        run: |
+          $profile = Join-Path $env:RUNNER_TEMP "jevora-smoke"
+          $installDir = Join-Path $env:RUNNER_TEMP "jevora-install"
+          $version = $env:GITHUB_REF_NAME.TrimStart('v')
+          $installer = Join-Path $PWD "release/Jevora-IDE-Setup-$version.exe"
+          $setup = Start-Process -FilePath $installer -ArgumentList "/S", "/D=$installDir" -WindowStyle Hidden -PassThru
+          if (!$setup.WaitForExit(120000) -or $setup.ExitCode -ne 0) { throw "Windows installation failed" }
+          $app = Join-Path $installDir "Jevora IDE.exe"
+          $process = Start-Process -FilePath $app -ArgumentList "--smoke-test", ('--user-data-dir="' + $profile + '"') -WindowStyle Hidden -PassThru
+          if (!$process.WaitForExit(165000)) { throw "Packaged app smoke test timed out" }
+          $report = Get-Content (Join-Path $profile "smoke-report.json") -Raw | ConvertFrom-Json
+          if ($process.ExitCode -ne 0 -or $report.state -ne 'ready' -or !$report.packaged -or !$report.rendererReady) {
+            throw ($report | ConvertTo-Json -Depth 4)
+          }
 
       - name: Publish release
         env:
@@ -62,11 +76,17 @@ jobs:
           $assets = @(
             "release/Jevora-IDE-Setup-$($tag.TrimStart('v')).exe",
             "release/Jevora-IDE-Portable-$($tag.TrimStart('v')).exe",
+            "release/Jevora-IDE-Setup-$($tag.TrimStart('v')).exe.blockmap",
             "release/latest.yml"
           )
           # idempotent: re-running the workflow uploads to the existing release
           if (gh release view $tag > $null 2>&1) {
             gh release upload $tag @assets --clobber
           } else {
-            gh release create $tag @assets --title "Jevora IDE $tag" --generate-notes
+            $notes = "docs/RELEASE-NOTES-$tag.md"
+            if (Test-Path -LiteralPath $notes) {
+              gh release create $tag @assets --title "Jevora IDE $tag" --notes-file $notes
+            } else {
+              gh release create $tag @assets --title "Jevora IDE $tag" --generate-notes
+            }
           }

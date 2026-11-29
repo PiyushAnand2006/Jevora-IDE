@@ -73,13 +73,11 @@ What the build bundles:
 
 Installer specifics (`build/installer.nsh`, included via `nsis.include`):
 
-- desktop/Start-Menu shortcuts launch with `--no-sandbox` — Chromium's sandbox
-  broker aborts before any code runs on some machines (security software);
-  the installer also sets `JEVORA_DISABLE_SANDBOX=1` (read by main.js) and
-  `LOCAL_UNSAFE_EXEC=true` so the bundled agents and terminal work without
-  Docker. Uninstall removes those values.
-- the packaged backend enables host execution only until a Docker daemon is
-  present (`resolve_kind` prefers Docker automatically).
+- Desktop and Start Menu shortcuts use Chromium's sandbox. On machines where
+  security software blocks the sandbox broker, `--no-sandbox` is an explicit
+  compatibility option.
+- Docker isolates agent commands and the terminal. To opt into execution on the
+  host, add `LOCAL_UNSAFE_EXEC=true` to the desktop profile's `.env` and restart.
 
 Artifacts land in `release/`:
 

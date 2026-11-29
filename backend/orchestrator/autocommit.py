@@ -41,24 +41,35 @@ async def commit_run_changes(workspace: Path, *, task: str, run_id: str, files: 
     if repo is None or not (files or deleted):
         return None
     resolved = await asyncio.to_thread(workspace.resolve)
-    depth = len(resolved.relative_to(repo).parts) if resolved != repo else 0
-    prefixes = ("../" * depth) if depth else ""
-    paths = [prefixes + p for p in [*files, *deleted]]
-    code, out = await git_in(repo, "add", "-A", "--", *paths)
+    prefix = resolved.relative_to(repo)
+    paths = sorted({(prefix / rel).as_posix() for rel in [*files, *deleted]})
+    code, staged = await git_in(repo, "--literal-pathspecs", "diff", "--cached", "--name-only", "--", *paths)
+    if code != 0 or staged:
+        return None  # preserve staged versions of files touched by the run
+    code, others = await git_in(repo, "--literal-pathspecs", "ls-files", "--others", "--exclude-standard",
+                                "-z", "--", *paths)
     if code != 0:
-        log.warning("auto-commit staging failed: %s", out[-300:])
         return None
-    code, status = await git_in(repo, "status", "--short")
-    staged = [line for line in status.splitlines()
-              if line.strip() and not line.startswith("??")] if code == 0 else []
-    if not staged:
-        return None  # nothing differs from HEAD
-    subject = (task or "Jevora run").strip().splitlines()[0][:72]
-    message = f"{subject} (jevora run {run_id[-8:]})"
-    code, out = await git_in(repo, "commit", "-m", message)
+    new_paths = [rel for rel in others.split("\0") if rel]
+    code, tracked = await git_in(repo, "--literal-pathspecs", "ls-files", "-z", "--", *paths)
     if code != 0:
+        return None
+    paths = sorted(set(new_paths) | {rel for rel in tracked.split("\0") if rel})
+    if not paths:
+        return None
+    subject = ((task or "").strip() or "Jevora run").splitlines()[0][:72]
+    message = f"{subject} (jevora run {run_id[-8:]})"
+    if new_paths:
+        code, out = await git_in(repo, "--literal-pathspecs", "add", "-N", "--", *new_paths)
+        if code != 0:
+            log.warning("auto-commit staging failed: %s", out[-300:])
+            return None
+    code, out = await git_in(repo, "--literal-pathspecs", "commit", "--only", "-m", message, "--", *paths)
+    if code != 0:
+        if new_paths:
+            await git_in(repo, "--literal-pathspecs", "reset", "-q", "--", *new_paths)
         log.warning("auto-commit failed: %s", out[-300:])
         return None
     _, sha_out = await git_in(repo, "rev-parse", "--short", "HEAD")
     sha = sha_out.splitlines()[0].strip() if sha_out else ""
-    return {"sha": sha, "message": message, "files": len(staged)}
+    return {"sha": sha, "message": message, "files": len(paths)}

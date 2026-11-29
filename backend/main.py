@@ -5,6 +5,7 @@ Start with ``python -m uvicorn backend.main:app --reload`` and open http://127.0
 
 from __future__ import annotations
 
+import secrets
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
@@ -13,7 +14,9 @@ import httpx
 from fastapi import FastAPI, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
-from starlette.types import Scope
+from starlette.datastructures import Headers
+from starlette.responses import PlainTextResponse
+from starlette.types import ASGIApp, Receive, Scope, Send
 
 from backend import __version__
 from backend.api import (
@@ -38,7 +41,7 @@ from backend.api import (
     workspace,
 )
 from backend.app_context import build_context
-from backend.config import Settings, get_settings
+from backend.config import PROJECT_ROOT, Settings, get_settings
 from backend.core.errors import install_error_handlers
 from backend.core.logging import configure_logging, get_logger
 
@@ -52,6 +55,34 @@ class FrontendFiles(StaticFiles):
         response = await super().get_response(path, scope)
         response.headers.setdefault("Cache-Control", "no-cache")
         return response
+
+
+class LocalConnectionGuard:
+    def __init__(self, app: ASGIApp, settings: Settings) -> None:
+        self.app = app
+        self.key = settings.desktop_session_key
+        self.origins = settings.cors_origins
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        kind = scope["type"]
+        if kind not in ("http", "websocket"):
+            await self.app(scope, receive, send)
+            return
+        headers = Headers(scope=scope)
+        allowed = self.key is None or secrets.compare_digest(
+            headers.get("x-jevora-desktop", "").encode("utf-8"),
+            self.key.get_secret_value().encode("utf-8"),
+        )
+        if kind == "websocket":
+            origin = headers.get("origin")
+            same_origin = origin in {f"http://{headers.get('host')}", f"https://{headers.get('host')}"}
+            if not allowed or (origin is not None and not same_origin and origin not in self.origins):
+                await send({"type": "websocket.close", "code": 1008})
+                return
+        elif not allowed:
+            await PlainTextResponse("Desktop session required", status_code=403)(scope, receive, send)
+            return
+        await self.app(scope, receive, send)
 
 
 def create_app(settings: Settings | None = None,
@@ -79,6 +110,8 @@ def create_app(settings: Settings | None = None,
         allow_methods=["*"], allow_headers=["*"],
     )
 
+    app.add_middleware(LocalConnectionGuard, settings=settings)
+
     @app.middleware("http")
     async def _metrics(request: Request, call_next: Callable[[Request], Awaitable[Response]]) -> Response:
         started = time.perf_counter()
@@ -94,6 +127,15 @@ def create_app(settings: Settings | None = None,
     for module in (auth, providers, runs, conversations, agents, workspace, terminal, vms, vault, extras, mcp,
                    attachments, system, browser_control, scheduled, projects, usage, artifacts, skills):
         app.include_router(module.router)
+
+    for url, relative in {
+        "/vendor/monaco": "monaco-editor/min/vs",
+        "/vendor/xterm": "@xterm/xterm",
+        "/vendor/xterm-fit": "@xterm/addon-fit/lib",
+    }.items():
+        folder = PROJECT_ROOT / "node_modules" / relative
+        if folder.is_dir() and not (settings.frontend_dir / url.lstrip("/")).is_dir():
+            app.mount(url, StaticFiles(directory=folder))
 
     if settings.frontend_dir.exists():
         app.mount("/", FrontendFiles(directory=settings.frontend_dir, html=True), name="frontend")

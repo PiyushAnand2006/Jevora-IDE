@@ -103,9 +103,9 @@ class RulesEngine(DecisionEngine):
             if not screen.assertions and not screen.screenshots:
                 return not_done("screen test produced no screenshots or assertions", 0.75)
 
-        if requires_tests:
-            if tests is None:
-                return not_done("no test evidence: tests were not run", 0.78)
+        if requires_tests and tests is None:
+            return not_done("no test evidence: tests were not run", 0.78)
+        if tests is not None:
             if tests.timed_out:
                 return not_done("test run timed out", 0.8)
             if tests.failed or tests.errors or tests.exit_code not in (0,):
@@ -113,7 +113,7 @@ class RulesEngine(DecisionEngine):
                     return not_done("no tests were collected", 0.82)
                 return not_done(f"tests failing: {tests.failed} failed, {tests.errors} errors "
                                 f"(exit {tests.exit_code})", 0.88)
-            if tests.passed == 0:
+            if requires_tests and tests.passed == 0:
                 return not_done("no passing tests", 0.82)
         if requires_changes and (diff is None or diff.files_changed == 0):
             return not_done("empty diff: no workspace changes were produced", 0.8)
@@ -124,9 +124,8 @@ class RulesEngine(DecisionEngine):
         reason = "evidence consistent with completion"
         if tests is not None:
             reason = f"{tests.passed} tests passed, 0 failed"
-        if lint is not None and lint.errors:
-            confidence -= 0.12
-            reason += f"; {lint.errors} lint errors"
+        if lint is not None and (lint.errors or lint.exit_code == 1):
+            return not_done(f"lint failed with {lint.errors} errors (exit {lint.exit_code})", 0.87)
         if screen is not None:
             reason += f"; {len(screen.assertions)} screen assertions passed"
         return _result(q, "confirm_done", confidence, reason,
@@ -216,6 +215,31 @@ class RulesEngine(DecisionEngine):
     # ------------------------------------------------------------------ completion (research/analysis/chat)
     def _completion(self, q: DecisionQuestion, evidence: Evidence) -> DecisionResult:
         s = q.state
+        if s.get("agent_status") == "failed":
+            return _result(q, "incomplete", 0.9, "agent execution failed")
+        if s.get("mode") == "subagent":
+            tests = evidence.latest("test_result")
+            if s.get("requires_tests") and tests is None:
+                return _result(q, "incomplete", 0.9, "subagent must rerun the test check")
+            if tests is not None and (tests.failed or tests.errors or tests.timed_out
+                                      or tests.exit_code != 0 or not tests.passed):
+                return _result(q, "incomplete", 0.9, "subagent test evidence did not pass")
+            executed = evidence.latest("execution_log")
+            if s.get("requires_execution") and executed is None:
+                return _result(q, "incomplete", 0.9, "subagent must rerun the command check")
+            if executed is not None and (executed.timed_out or executed.exit_code != 0):
+                return _result(q, "incomplete", 0.88, "subagent command failed")
+            lint = evidence.latest("lint")
+            if lint is not None and (lint.errors or lint.exit_code != 0):
+                return _result(q, "incomplete", 0.88, "subagent lint failed")
+            screen = evidence.latest("screenshot")
+            if screen is not None and (screen.console_errors or any(not a.passed for a in screen.assertions)):
+                return _result(q, "incomplete", 0.88, "subagent screen check failed")
+            diff = evidence.latest("diff")
+            if (tests is not None or (diff is not None and diff.files_changed)
+                    or (screen is not None and screen.assertions)):
+                return _result(q, "complete", 0.83, "tool evidence supports the subtask")
+            return _result(q, "incomplete", 0.83, "no signed evidence verifies the subtask")
         if not s.get("has_output"):
             return _result(q, "incomplete", 0.9, "no output produced")
         mode = s.get("mode")

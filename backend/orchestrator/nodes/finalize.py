@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
 from typing import TYPE_CHECKING, Any
 
 from backend.agents.templates import template
+from backend.agents.workspace_state import run_revert_manifest
 from backend.conversations import owned_conversation, save_message
 from backend.core.logging import get_logger
 from backend.db.models import Conversation, Run
@@ -33,6 +35,7 @@ async def run_command(o: Orchestrator, state: GraphState) -> dict[str, Any]:
 
     return {"worker_output": result.content, "worker_status": "done" if result.ok else "failed",
             "worker_call_id": call_id, "evidence": dump_evidence(result.evidence),
+            "files_changed": result.files_changed,
             "worker_error": None if result.ok else result.content[:500]}
 
 
@@ -89,10 +92,12 @@ async def finalize(o: Orchestrator, state: GraphState) -> dict[str, Any]:
     # The post-run diff costs a full workspace re-walk; skip it for runs whose
     # tools reported no file changes (the common case for plain chats).
     if state.get("files_changed"):
-        diff, stats, _ = diff_evidence(rc)
+        diff, stats, _ = diff_evidence(rc, set(state["files_changed"]))
     else:
         diff, stats = "", {"files_changed": 0, "additions": 0, "deletions": 0, "files": [], "deleted_files": []}
+    revert_manifest = {}
     if stats.get("files_changed"):
+        revert_manifest = await asyncio.to_thread(run_revert_manifest, rc.snapshot, stats["files"])
         await rc.recorder.upsert_diff(diff, {k: v for k, v in stats.items() if k != "truncated"})
     flags = state.get("flags", {})
     verification = state.get("verification") or {}
@@ -104,7 +109,7 @@ async def finalize(o: Orchestrator, state: GraphState) -> dict[str, Any]:
             {"mode": "chat" if state.get("command") in ("/plan", "/review", "/run") else state["mode"],
              "has_output": bool(produced),
              "verification_loop": flags.get("decision_verification", True)}, evidence,
-            recorder=rc.recorder, call_id=state.get("worker_call_id"))
+            recorder=rc.recorder, call_id=state.get("worker_call_id"), use_jev=False)
         verification = {"type": "completion", "choice": outcome.result.choice,
                         "confidence": outcome.result.confidence, "engine": outcome.result.engine,
                         "reason": outcome.result.reason}
@@ -145,6 +150,9 @@ async def finalize(o: Orchestrator, state: GraphState) -> dict[str, Any]:
         run = await session.get(Run, rc.run_id)
         if run is not None:
             meta = dict(run.meta or {})
+            if stats.get("files_changed"):
+                meta["revert_manifest"] = revert_manifest
+                meta["revert_skipped"] = sorted(set(stats["files"]) - revert_manifest.keys())
             if state.get("sources"):
                 meta["sources"] = list(state["sources"])[:50]
             if state.get("web_note"):

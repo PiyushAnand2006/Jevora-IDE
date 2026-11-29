@@ -8,11 +8,16 @@ import pytest
 from backend.agents.repo_map import build_repo_map
 from backend.agents.workspace_state import (
     WorkspaceSnapshot,
+    legacy_revert_manifest,
     load_snapshot,
     read_project_instructions,
     restore_snapshot,
+    revert_run_files,
+    run_revert_manifest,
     save_snapshot,
+    unified_diff,
 )
+from backend.core.errors import Conflict
 from backend.core.paths import WorkspaceGuard
 from backend.orchestrator.autocommit import commit_run_changes
 from backend.orchestrator.commands import load_workspace_command, workspace_command_list
@@ -105,6 +110,9 @@ async def test_commit_run_changes_commits_only_run_files(tmp_path) -> None:
     (ws / "feature.py").write_text("new\n", encoding="utf-8")
     (ws / "unrelated.txt").write_text("human wip\n", encoding="utf-8")
 
+    (ws / "staged.txt").write_text("human staged", encoding="utf-8")
+    _git(ws, "add", "staged.txt")
+
     commit = await commit_run_changes(ws, task="Build the feature\nmore detail",
                                       run_id="run_1234567890", files=["base.txt", "feature.py"],
                                       deleted=[])
@@ -113,6 +121,13 @@ async def test_commit_run_changes_commits_only_run_files(tmp_path) -> None:
     log = _git(ws, "log", "-1", "--name-only", "--format=%an|%s")
     assert "Jevora Agent" in log.splitlines()[0] or "Jevora Agent" in _git(ws, "log", "-1", "--format=%an")
     assert "feature.py" in log and "base.txt" in log and "unrelated.txt" not in log
+    assert "staged.txt" not in log
+    assert _git(ws, "diff", "--cached", "--name-only").strip() == "staged.txt"
+    sub = ws / "sub"
+    sub.mkdir()
+    (sub / "nested.txt").write_text("nested", encoding="utf-8")
+    assert await commit_run_changes(sub, task="nested", run_id="run_nested", files=["nested.txt"], deleted=[])
+    assert _git(ws, "show", "--format=", "--name-only", "HEAD").strip() == "sub/nested.txt"
 
 
 @pytest.mark.asyncio
@@ -235,3 +250,64 @@ def test_workspace_command_list(tmp_path) -> None:
     listed = workspace_command_list(tmp_path)
     assert len(listed) == 1
     assert listed[0]["name"] == "/deploy" and "Deploy the service" in listed[0]["description"]
+
+
+def test_run_revert_preserves_later_work(tmp_path: Path) -> None:
+    edited = tmp_path / "edited.txt"
+    edited.write_bytes(b"before")
+    snapshot = WorkspaceSnapshot.capture(tmp_path)
+    edited.write_bytes(b"agent")
+    added = tmp_path / "added.txt"
+    added.write_bytes(b"agent-created")
+    manifest = run_revert_manifest(snapshot, ["edited.txt", "added.txt"])
+    unrelated = tmp_path / "unrelated.txt"
+    unrelated.write_bytes(b"human")
+    edited.write_bytes(b"human edit")
+    with pytest.raises(Conflict, match="changed after this run"):
+        revert_run_files(snapshot, manifest)
+    assert added.exists()
+    assert edited.read_bytes() == b"human edit"
+    edited.write_bytes(b"agent")
+    assert revert_run_files(snapshot, manifest) == {
+        "restored": ["edited.txt"], "deleted": ["added.txt"], "skipped": [],
+    }
+    assert unrelated.read_bytes() == b"human"
+    assert edited.read_bytes() == b"before"
+
+
+def test_legacy_revert_verifies_saved_diff_and_preserves_unrelated_work(tmp_path: Path) -> None:
+    edited, deleted = tmp_path / "edited.txt", tmp_path / "deleted.txt"
+    edited.write_bytes(b"original\r\nlast line")
+    deleted.write_bytes(b"removed")
+    snapshot = WorkspaceSnapshot.capture(tmp_path)
+    edited.write_bytes(b"changed\r\nlast line")
+    deleted.unlink()
+    added = tmp_path / "added.txt"
+    added.write_bytes(b"new")
+    diff, stats = unified_diff(snapshot)
+    later = tmp_path / "later.txt"
+    later.write_bytes(b"keep")
+    edited.write_bytes(b"later edit")
+    with pytest.raises(Conflict, match="changed after this run"):
+        legacy_revert_manifest(snapshot, diff, stats)
+    assert added.read_bytes() == b"new"
+
+    edited.write_bytes(b"changed\r\nlast line")
+    manifest, skipped = legacy_revert_manifest(snapshot, diff, stats)
+    assert not skipped
+    report = revert_run_files(snapshot, manifest)
+    assert report == {"restored": ["deleted.txt", "edited.txt"], "deleted": ["added.txt"], "skipped": []}
+    assert deleted.read_bytes() == b"removed"
+    assert edited.read_bytes() == b"original\r\nlast line"
+    assert later.read_bytes() == b"keep"
+
+
+def test_legacy_revert_skips_opaque_files_and_refuses_truncation(tmp_path: Path) -> None:
+    snapshot = WorkspaceSnapshot.capture(tmp_path)
+    (tmp_path / "text.txt").write_bytes(b"ordinary text")
+    (tmp_path / "binary.bin").write_bytes(b"\x00binary")
+    diff, stats = unified_diff(snapshot)
+    manifest, skipped = legacy_revert_manifest(snapshot, diff, stats)
+    assert list(manifest) == ["text.txt"] and skipped == ["binary.bin"]
+    with pytest.raises(Conflict, match="no complete saved diff"):
+        legacy_revert_manifest(snapshot, diff, {**stats, "truncated": True})

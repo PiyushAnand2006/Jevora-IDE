@@ -6,13 +6,14 @@ from pathlib import Path
 from typing import Any
 
 import httpx
+import pytest
 from sqlalchemy import select
 
-from backend.db.models import AgentCall, Decision
+from backend.db.models import AgentCall, Decision, Run
 from tests.conftest import AppHarness, add_mock_provider, make_settings, start_app
 from tests.integration.test_runs_api import wait_terminal
-from tests.support.brain import Brain, Turn
-from tests.support.scenarios import TEST_CALC, build_brain
+from tests.support.brain import Brain, Turn, call, tools_reply
+from tests.support.scenarios import CALC_OK, TEST_CALC, CoderScript, build_brain, critic_rule, planner_rule, router_rule
 from tests.support.servers import MockLLM, MockReply
 
 
@@ -28,12 +29,19 @@ async def decisions(ctx: Any, run_id: str) -> list[Decision]:
                                           .order_by(Decision.created_at)))
 
 
-async def test_build_mode_happy_path_two_tiers(harness: AppHarness, mock_llm: MockLLM) -> None:
+@pytest.mark.parametrize("legacy_revert", [False, True])
+async def test_build_mode_happy_path_two_tiers(
+    harness: AppHarness, mock_llm: MockLLM, legacy_revert: bool,
+) -> None:
     await add_mock_provider(harness.client, mock_llm)
     brain, _ = build_brain()
     brain.install(mock_llm)
+    project_response = await harness.client.post("/api/projects", json={"name": "Coding demo"})
+    project = project_response.json()
+    other = (await harness.client.post("/api/projects", json={"name": "Coding-demo"})).json()
+    assert project["root_path"] != other["root_path"]
     run_id = (await harness.client.post("/api/runs", json={"text": "Create calc.py with add() and tests",
-                                                           "mode": "build"})).json()["id"]
+                                                           "mode": "build", "project_id": project["id"]})).json()["id"]
     run = await wait_terminal(harness.client, run_id, timeout=60)
     assert run["status"] == "done", run["final_output"]
     last = run["decisions"][-1]
@@ -51,6 +59,28 @@ async def test_build_mode_happy_path_two_tiers(harness: AppHarness, mock_llm: Mo
     tree = (await harness.client.get(f"/api/runs/{run_id}/tree")).json()
     coder_node = next(n for n in tree["roots"] if n["role"] == "coder")
     assert coder_node["decisions"][-1]["choice"] == "confirm_done"
+    root = Path(project["root_path"])
+    assert (root / "calc.py").is_file()
+    assert not (harness.ctx.settings.workspace_root / "calc.py").exists()
+    next_coder_turn = next(turn for turn in brain.turns if turn.role == "coder" and turn.step == 1)
+    tool_ids = [message["tool_call_id"] for message in next_coder_turn.messages if message["role"] == "tool"]
+    assert tool_ids == ["w1", "w2"]
+    assert any(event.type == "file.changed" and event.data["workspace_id"] == project["id"]
+               for event in harness.ctx.events.history(run_id))
+    (root / "later.txt").write_bytes(b"keep")
+    if legacy_revert:
+        async with harness.ctx.sessions() as session:
+            row = await session.get(Run, run_id)
+            assert row is not None
+            row.meta = {key: value for key, value in row.meta.items()
+                        if key not in {"revert_manifest", "revert_skipped"}}
+            await session.commit()
+    undone = await harness.client.post(f"/api/runs/{run_id}/revert")
+    assert undone.status_code == 200, undone.text
+    assert sorted(undone.json()["deleted"]) == ["calc.py", "test_calc.py"]
+    assert (root / "later.txt").read_bytes() == b"keep"
+    assert not (root / "calc.py").exists()
+
 
 
 async def test_wrong_output_claiming_success_is_not_confirmed(harness: AppHarness, mock_llm: MockLLM) -> None:
@@ -60,7 +90,7 @@ async def test_wrong_output_claiming_success_is_not_confirmed(harness: AppHarnes
     brain.install(mock_llm)
     run_id = (await harness.client.post("/api/runs", json={"text": "Create calc.py with add()",
                                                            "mode": "build"})).json()["id"]
-    run = await wait_terminal(harness.client, run_id, timeout=90)
+    run = await wait_terminal(harness.client, run_id, timeout=150)
     verdicts = [d for d in await decisions(harness.ctx, run_id) if d.type == "verification" and d.acted]
     assert verdicts and all(d.choice != "confirm_done" for d in verdicts)
     assert {d.choice for d in verdicts} <= {"restart_same_agent", "reassign_new_agent", "escalate"}
@@ -72,13 +102,14 @@ async def test_wrong_output_claiming_success_is_not_confirmed(harness: AppHarnes
     assert "tests failing" in json.dumps(coder_prompts[-1].messages).lower() or "failed" in coder_prompts[-1].task
 
 
+@pytest.mark.timeout(330)
 async def test_escalation_answer_resumes_run(harness: AppHarness, mock_llm: MockLLM) -> None:
     await add_mock_provider(harness.client, mock_llm)
     harness.ctx.settings.iteration_ceiling = 2
     brain, coder = build_brain(buggy=2)  # fails twice → escalate; the 3rd attempt (after "retry") succeeds
     brain.install(mock_llm)
     run_id = (await harness.client.post("/api/runs", json={"text": "Create calc.py", "mode": "build"})).json()["id"]
-    run = await wait_terminal(harness.client, run_id, timeout=90)
+    run = await wait_terminal(harness.client, run_id, timeout=150)
     assert run["status"] == "escalated"
     answered = await harness.client.post(f"/api/runs/{run_id}/escalation",
                                          json={"choice": "retry", "message": "subtraction is wrong"})
@@ -90,7 +121,7 @@ async def test_escalation_answer_resumes_run(harness: AppHarness, mock_llm: Mock
         if run["status"] != "escalated":
             break
         await asyncio.sleep(0.05)
-    run = await wait_terminal(harness.client, run_id, timeout=90)
+    run = await wait_terminal(harness.client, run_id, timeout=150)
     assert run["status"] == "done" and run["decisions"][-1]["choice"] == "confirm_done"
     assert coder.attempts == 3
     escalated = [d for d in await decisions(harness.ctx, run_id) if d.choice == "escalate" and d.acted]
@@ -319,3 +350,71 @@ async def test_restart_mid_run_resumes_from_checkpoint(tmp_path: Path, mock_llm:
     finally:
         await lifespan2.__aexit__(None, None, None)
 
+
+
+@pytest.mark.timeout(180)
+async def test_coder_retries_automatically_and_retests(harness: AppHarness, mock_llm: MockLLM) -> None:
+    await add_mock_provider(harness.client, mock_llm)
+    brain, coder = build_brain(buggy=1)
+    brain.install(mock_llm)
+    response = await harness.client.post("/api/runs", json={"text": "Create calc.py and its tests", "mode": "build"})
+    run = await wait_terminal(harness.client, response.json()["id"], timeout=150)
+    assert run["status"] == "done" and coder.attempts == 2
+    coder_prompts = [turn.task for turn in brain.turns if turn.role == "coder" and turn.step == 0]
+    assert "test_add" in coder_prompts[1] and "tests failing" in coder_prompts[1]
+    rows = await calls(harness, run["id"])
+    assert [row.role for row in rows].count("test-runner") == 2
+    verdicts = [d["choice"] for d in run["decisions"] if d["type"] == "verification" and d["acted"]]
+    assert verdicts == ["restart_same_agent", "confirm_done"]
+
+
+@pytest.mark.timeout(180)
+async def test_tester_repairs_its_own_collection_error(harness: AppHarness, mock_llm: MockLLM) -> None:
+    await add_mock_provider(harness.client, mock_llm)
+    tester_prompts: list[str] = []
+
+    def workers(turn: Turn) -> MockReply | None:
+        if turn.step != 0:
+            return None
+        if turn.role == "coder":
+            return tools_reply(call("write_file", path="calc.py", content=CALC_OK))
+        if turn.role == "tester":
+            tester_prompts.append(turn.task)
+            content = "def test_bad(:\n" if len(tester_prompts) == 1 else TEST_CALC
+            return tools_reply(call("write_file", path="test_calc.py", content=content))
+        return None
+
+    Brain().on(router_rule()).on(planner_rule).on(workers).on(critic_rule).install(mock_llm)
+    response = await harness.client.post("/api/runs", json={"text": "Create calc.py and its tests", "mode": "build"})
+    run = await wait_terminal(harness.client, response.json()["id"], timeout=150)
+    assert run["status"] == "done", run["final_output"]
+    rows = await calls(harness, run["id"])
+    roles = [row.role for row in rows]
+    assert roles.count("coder") == 1
+    assert roles.count("tester") == roles.count("test-runner") == 2
+    assert "test_calc.py" in tester_prompts[1] and "tester-authored" in tester_prompts[1]
+    assert run["decisions"][-1]["choice"] == "confirm_done"
+
+
+async def test_empty_plan_and_review_are_retried_at_their_own_stages(harness: AppHarness, mock_llm: MockLLM) -> None:
+    await add_mock_provider(harness.client, mock_llm)
+    prompts: dict[str, list[str]] = {"planner": [], "critic": []}
+
+    def rules(turn: Turn) -> MockReply | None:
+        if turn.role not in prompts:
+            return None
+        recovery = prompts[turn.role]
+        recovery.append(turn.task)
+        if len(recovery) == 1:
+            return MockReply(content="")
+        return planner_rule(turn) if turn.role == "planner" else critic_rule(turn)
+
+    coder = CoderScript()
+    Brain().on(router_rule()).on(rules).on(coder).install(mock_llm)
+    response = await harness.client.post("/api/runs", json={"text": "Create calc.py and its tests", "mode": "build"})
+    run = await wait_terminal(harness.client, response.json()["id"], timeout=150)
+    assert run["status"] == "done", run["final_output"]
+    assert coder.attempts == 1
+    assert len(prompts["planner"]) == len(prompts["critic"]) == 2
+    assert "did not produce a plan" in prompts["planner"][1]
+    assert "did not produce a review" in prompts["critic"][1]

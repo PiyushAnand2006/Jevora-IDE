@@ -49,6 +49,7 @@ class Settings(BaseSettings):
 
     # ---- auth ----------------------------------------------------------------
     auth_required: bool = False
+    desktop_session_key: SecretStr | None = None
     jwt_secret: SecretStr | None = None
     access_token_ttl_minutes: int = 15
     refresh_token_ttl_days: int = 14

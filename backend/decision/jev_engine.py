@@ -48,7 +48,14 @@ class JevEngine(DecisionEngine):
         if not self.url or not self.api_key:
             raise EngineUnavailable("Jev is not configured (JEV_API_URL / JEV_API_KEY)")
         started = time.perf_counter()
-        body = {"state": state_text(question, evidence), "questions": decision_questions(question)}
+        questions = decision_questions(question)
+        binary = question.type in ("verification", "completion")
+        if binary:
+            questions["decision"]["criteria"] = {
+                "yes": "the supplied evidence supports accepting this work",
+                "no": "the evidence is incomplete or does not support accepting this work",
+            }
+        body = {"state": state_text(question, evidence), "questions": questions}
         try:
             response = await self.client.post(f"{self.url}/v1/decide", json=body, timeout=self.timeout,
                                               headers={"Authorization": f"Bearer {self.api_key}"})
@@ -59,13 +66,19 @@ class JevEngine(DecisionEngine):
             raise EngineUnavailable(f"Jev returned HTTP {response.status_code}")
         data: dict[str, Any] = response.json()
         answer = (data.get("answers") or {}).get("decision") or data
-        probs = {k: float(v) for k, v in (answer.get("probabilities") or {}).items() if k in question.options}
+        options = ("yes", "no") if binary else question.options
+        probs = {k: float(v) for k, v in (answer.get("probabilities") or {}).items() if k in options}
         choice = answer.get("choice")
-        if choice not in question.options:
+        if choice not in options:
             if not probs:
                 raise EngineUnavailable("Jev returned no usable answer")
             choice = max(probs, key=lambda k: probs[k])
         confidence = float(answer.get("confidence", probs.get(choice, 0.0)))
+        if binary:
+            accepted, rejected = (("confirm_done", "restart_same_agent") if question.type == "verification"
+                                  else ("complete", "incomplete"))
+            choice = accepted if choice == "yes" else rejected
+            probs = {accepted: probs.get("yes", 0.0), rejected: probs.get("no", 0.0)}
         return DecisionResult(type=question.type, choice=choice, confidence=max(0.0, min(1.0, confidence)),
                               scores_per_option={o: round(probs.get(o, 0.0), 4) for o in question.options},
                               engine=self.name, latency_ms=round((time.perf_counter() - started) * 1000, 3),

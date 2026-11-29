@@ -5,12 +5,13 @@ from __future__ import annotations
 import difflib
 import hashlib
 import os
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from backend.core.paths import IGNORED_DIRS, is_binary
+from backend.core.errors import AppError, Conflict
+from backend.core.paths import IGNORED_DIRS, WorkspaceGuard, is_binary
 
 MAX_FILES = 5000
 MAX_TEXT_BYTES = 256 * 1024
@@ -82,8 +83,12 @@ class WorkspaceSnapshot:
                 entry.sha1 = hashlib.sha1(data, usedforsecurity=False).hexdigest()
                 entry.binary = is_binary(data[:8192])
                 if not entry.binary:
-                    entry.text = data.decode("utf-8", "replace")
-                    total += len(data)
+                    try:
+                        entry.text = data.decode("utf-8")
+                    except UnicodeDecodeError:
+                        entry.binary = True
+                    else:
+                        total += len(data)
             snap.files[rel] = entry
         return snap
 
@@ -112,16 +117,25 @@ def _read_text(path: Path) -> tuple[str | None, bool]:
     return data.decode("utf-8", "replace"), False
 
 
-def unified_diff(snapshot: WorkspaceSnapshot, max_chars: int = 400_000) -> tuple[str, dict[str, Any]]:
+def unified_diff(snapshot: WorkspaceSnapshot, max_chars: int = 400_000, *,
+                 paths: set[str] | None = None) -> tuple[str, dict[str, Any]]:
     """Diff the snapshot against the current workspace. Returns (diff text, stats)."""
-    root = snapshot.root
     changes = snapshot.changes()
+    if paths is not None:
+        changes = {kind: [rel for rel in names if rel in paths] for kind, names in changes.items()}
+    return _render_diff(snapshot, changes, lambda rel: _read_text(snapshot.root / rel), max_chars)
+
+
+def _render_diff(
+    snapshot: WorkspaceSnapshot, changes: dict[str, list[str]],
+    read_text: Callable[[str], tuple[str | None, bool]], max_chars: int = 400_000,
+) -> tuple[str, dict[str, Any]]:
     chunks: list[str] = []
     additions = deletions = 0
     files: list[str] = []
     for rel in sorted(changes["added"] + changes["modified"]):
         old = snapshot.files.get(rel)
-        new_text, new_binary = _read_text(root / rel)
+        new_text, new_binary = read_text(rel)
         if old is not None and old.sha1 is not None and not new_binary and new_text is not None:
             digest = hashlib.sha1(new_text.encode("utf-8"), usedforsecurity=False).hexdigest()
             if digest == old.sha1 and old.text == new_text:
@@ -232,3 +246,134 @@ def restore_snapshot(snapshot: WorkspaceSnapshot) -> dict[str, list[str]]:
         except OSError:
             skipped.append(rel)
     return {"restored": restored, "deleted": deleted, "skipped": skipped}
+
+
+def _file_digest(path: Path) -> str | None:
+    try:
+        with path.open("rb") as handle:
+            return hashlib.file_digest(handle, "sha256").hexdigest()
+    except FileNotFoundError:
+        return None
+
+
+def run_revert_manifest(snapshot: WorkspaceSnapshot, paths: list[str]) -> dict[str, str | None]:
+    """Record the exact post-run state for paths whose prior state can be restored."""
+    guard = WorkspaceGuard(snapshot.root)
+    manifest = {}
+    for rel in paths:
+        previous = snapshot.files.get(rel)
+        if previous is not None and previous.text is None:
+            continue
+        try:
+            path = guard.resolve(rel, for_write=True)
+            if guard.relative(path) == rel:
+                manifest[rel] = _file_digest(path)
+        except (AppError, OSError):
+            continue
+    return manifest
+
+
+def legacy_revert_manifest(
+    snapshot: WorkspaceSnapshot, diff: str, stats: dict[str, Any],
+) -> tuple[dict[str, str | None], list[str]]:
+    """Verify an older diff against the snapshot and current files without replaying a patch."""
+    paths = stats.get("files")
+    if (not isinstance(paths, list) or not paths or not all(isinstance(rel, str) for rel in paths)
+            or stats.get("truncated") or diff.endswith("\n…[diff truncated]\n")):
+        raise Conflict("this run has no complete saved diff to verify for Revert")
+    if not snapshot.root.is_dir():
+        raise Conflict("the original workspace folder no longer exists")
+
+    guard = WorkspaceGuard(snapshot.root)
+    manifest: dict[str, str | None] = {}
+    skipped = []
+    current_text: dict[str, tuple[str | None, bool]] = {}
+    changes: dict[str, list[str]] = {"added": [], "modified": [], "deleted": []}
+    remaining = MAX_TOTAL_TEXT
+    for rel in sorted(set(paths)):
+        path = guard.resolve(rel, for_write=True)
+        if guard.relative(path) != rel or "\n" in rel or "\r" in rel:
+            raise Conflict("a saved path no longer identifies the original workspace file")
+        previous = snapshot.files.get(rel)
+        previous = snapshot.files.get(rel)
+        if path.exists():
+            if not path.is_file() or path.stat().st_size > remaining:
+                raise Conflict(f"{rel} cannot be verified against the saved diff")
+            with path.open("rb") as handle:
+                data = handle.read(remaining + 1)
+            remaining -= len(data)
+            if remaining < 0:
+                raise Conflict("the saved change set is too large to verify")
+            binary = is_binary(data[:8192])
+            decoded = None if binary else data.decode("utf-8", "replace")
+            current_text[rel] = (decoded, binary)
+            changes["modified" if previous is not None else "added"].append(rel)
+        elif previous is not None:
+            data = None
+            decoded = None
+            changes["deleted"].append(rel)
+        else:
+            raise Conflict(f"{rel} is missing from the workspace. No files were reverted.")
+        if previous is not None:
+            before = previous.text.encode("utf-8") if previous.text is not None else None
+            if before is None or hashlib.sha1(before, usedforsecurity=False).hexdigest() != previous.sha1:
+                skipped.append(rel)
+                continue
+        if data is not None and (decoded is None or "\ufffd" in decoded):
+            skipped.append(rel)
+            continue
+        manifest[rel] = hashlib.sha256(data).hexdigest() if data is not None else None
+
+    current_diff, current_stats = _render_diff(snapshot, changes, current_text.__getitem__)
+    if current_diff != diff or any(current_stats[key] != stats.get(key)
+                                   for key in ("files", "deleted_files", "additions", "deletions")):
+        raise Conflict("recorded files changed after this run. No files were reverted.")
+    if not manifest:
+        raise Conflict("the saved diff contains no files that can be safely restored")
+    return manifest, skipped
+
+
+def revert_run_files(snapshot: WorkspaceSnapshot, manifest: dict[str, str | None]) -> dict[str, list[str]]:
+    """Verify the entire change set before applying any inverse changes."""
+    from tempfile import NamedTemporaryFile
+
+    if not snapshot.root.is_dir():
+        raise Conflict("the original workspace folder no longer exists")
+    guard = WorkspaceGuard(snapshot.root)
+    pending = []
+    for rel, expected in sorted(manifest.items()):
+        previous = snapshot.files.get(rel)
+        if previous is not None and previous.text is None:
+            raise Conflict(f"the original contents of {rel} are unavailable")
+        try:
+            path = guard.resolve(rel, for_write=True)
+            if guard.relative(path) != rel:
+                raise Conflict(f"{rel} now points at a different file")
+            current = _file_digest(path)
+        except OSError as exc:
+            raise Conflict(f"{rel} can no longer be read") from exc
+        if current != expected:
+            raise Conflict(f"{rel} changed after this run. No files were reverted.")
+        pending.append((rel, path, previous, expected))
+
+    report: dict[str, list[str]] = {"restored": [], "deleted": [], "skipped": []}
+    for rel, path, previous, expected in pending:
+        tmp = None
+        try:
+            if previous is None:
+                if expected is not None:
+                    path.unlink()
+                    report["deleted"].append(rel)
+                continue
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with NamedTemporaryFile(dir=path.parent, delete=False) as handle:
+                tmp = Path(handle.name)
+                handle.write((previous.text or "").encode("utf-8"))
+            os.replace(tmp, path)
+            report["restored"].append(rel)
+        except OSError:
+            report["skipped"].append(rel)
+        finally:
+            if tmp is not None:
+                tmp.unlink(missing_ok=True)
+    return report

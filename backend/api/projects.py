@@ -55,8 +55,17 @@ async def create_project(body: ProjectCreate, user: CurrentUser, ctx: Ctx) -> di
             Workspace.user_id == user.id, Workspace.name == name))
         if existing is not None:
             raise Conflict(f"a project named '{name}' already exists")
-        root = ctx.settings.workspace_root / "projects" / slug
-        root.mkdir(parents=True, exist_ok=True)
+        parent = ctx.settings.workspace_root / "projects"
+        parent.mkdir(parents=True, exist_ok=True)
+        root = parent / f"{slug}-project"
+        suffix = 2
+        while True:
+            try:
+                root.mkdir()
+                break
+            except FileExistsError:
+                root = parent / f"{slug}-project-{suffix}"
+                suffix += 1
         workspace = Workspace(user_id=user.id, name=name, root_path=str(root))
         session.add(workspace)
         await session.commit()

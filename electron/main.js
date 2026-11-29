@@ -68,7 +68,7 @@ function setupAutoUpdate() {
     return null;
   }
   const push = (payload) => {
-    if (!mainWindow?.isDestroyed()) mainWindow.webContents.send("updater:event", payload);
+    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send("updater:event", payload);
   };
   updater.autoDownload = !portable;
   updater.autoInstallOnAppQuit = true;
@@ -110,7 +110,7 @@ function createMainWindow(url) {
       preload: path.join(__dirname, "preload.js"),
       contextIsolation: true,
       nodeIntegration: false,
-      sandbox: false,
+      sandbox: true,
       spellcheck: true,
     },
   });
@@ -136,8 +136,24 @@ function createMainWindow(url) {
     mainWindow = null;
   });
   // external links open in the user's browser, never inside the app window
+  const origin = new URL(url).origin;
+  const socketOrigin = origin.replace(/^http/, "ws");
+  const contents = mainWindow.webContents;
+  contents.session.webRequest.onBeforeSendHeaders({ urls: [`${origin}/*`, `${socketOrigin}/*`] }, (details, done) => {
+    if (details.webContentsId === contents.id) {
+      details.requestHeaders["X-Jevora-Desktop"] = backend.sessionKey;
+    }
+    done({ requestHeaders: details.requestHeaders });
+  });
+  contents.on("will-navigate", (event, target) => {
+    if (new URL(target).origin !== origin) {
+      event.preventDefault();
+      if (/^https?:\/\//i.test(target)) shell.openExternal(target);
+    }
+  });
   mainWindow.webContents.setWindowOpenHandler(({ url: target }) => {
-    if (/^https?:\/\//i.test(target)) shell.openExternal(target);
+    if (target.startsWith(`${origin}/api/workspace/file?`)) contents.downloadURL(target);
+    else if (/^https?:\/\//i.test(target)) shell.openExternal(target);
     return { action: "deny" };
   });
   mainWindow.loadURL(url);
@@ -270,7 +286,35 @@ if (process.argv.includes("--smoke-test")) {
     while (backend && ["stopped", "starting"].includes(backend.state) && Date.now() < deadline) {
       await new Promise((r) => setTimeout(r, 500));
     }
+    let rendererReady = false;
+    if (backend?.state === "ready" && mainWindow) {
+      try {
+        if (mainWindow.webContents.isLoading()) {
+          await new Promise((resolve, reject) => {
+            const timer = setTimeout(() => reject(new Error("renderer load timed out")), 10000);
+            mainWindow.webContents.once("did-stop-loading", () => { clearTimeout(timer); resolve(); });
+          });
+        }
+        rendererReady = await mainWindow.webContents.executeJavaScript(
+          `(async () => {
+            if (!window.api || !window.jevora || !document.getElementById("agentInput")) return false;
+            if (!(await fetch("/api/features")).ok) return false;
+            return new Promise((resolve) => {
+              const address = new URL("/api/events", location.href);
+              address.protocol = "ws:";
+              const socket = new WebSocket(address);
+              const timer = setTimeout(() => { socket.close(); resolve(false); }, 5000);
+              socket.onopen = () => { clearTimeout(timer); socket.close(); resolve(true); };
+              socket.onerror = () => { clearTimeout(timer); resolve(false); };
+            });
+          })()`
+        );
+      } catch (error) {
+        startError = String(error);
+      }
+    }
     const report = {
+      rendererReady,
       state: backend?.state,
       port: backend?.port,
       url: backend?.baseUrl,
@@ -287,6 +331,8 @@ if (process.argv.includes("--smoke-test")) {
         JSON.stringify(report, null, 2));
     } catch { /* best effort */ }
     console.log("SMOKE:" + JSON.stringify(report));
-    app.exit(backend?.state === "ready" ? 0 : 1);
+    const code = backend?.state === "ready" && rendererReady ? 0 : 1;
+    await backend?.stop();
+    app.exit(code);
   });
 }

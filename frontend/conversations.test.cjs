@@ -163,7 +163,8 @@ test('new runs capture conversation_id before completion and continuation posts 
   await h.runAgentTask('Hello', []);
   assert.equal(h.getState().conversationId, 'new-id');
   assert.equal(h.storage.get(h.key()), 'new-id');
-  assert.equal(h.$('sendBtn').disabled, true);
+  assert.equal(h.$('sendBtn').disabled, false);
+  assert.equal(h.$('sendBtn').title, 'Stop generating');
   const view = h.getState().views[0];
   view.finalize({ status: 'done', final_output: 'Hello back', conversation_id: 'untrusted-stale-id' });
   assert.equal(h.getState().conversationId, 'new-id');
@@ -230,7 +231,8 @@ test('opening an unfinished run attaches its stream and preserves the run tree',
   assert.equal(view.nodes.size, 1);
   assert.equal(view.streamEl.textContent, 'Working…');
   assert.equal(view.treeBox.style.display, '');
-  assert.equal(h.$('sendBtn').disabled, true);
+  assert.equal(h.$('sendBtn').disabled, false);
+  assert.equal(h.$('sendBtn').title, 'Stop generating');
   h.resetConversation();
   assert.equal(h.sockets[0].closed, true);
 });
@@ -341,4 +343,20 @@ test('selecting a provider model clears Auto selection and highlights the provid
   auto.className = 'model-list-item active';
   h.setSelectedModel('provider-1:step-5-preview', 'step-5-preview');
   assert.equal(auto.classList.contains('active'), false);
+});
+
+
+test('a reopened project chat keeps its own workspace for the next run', async () => {
+  const h = harness();
+  h.storage.set('jevora_active_project:local', JSON.stringify({ id: 'other-project' }));
+  h.api.get = async () => conversation('saved-project-chat', { project_id: 'chat-project' });
+  let submitted;
+  h.api.post = async (_url, body) => {
+    submitted = body;
+    return { id: 'run-project-chat', conversation_id: 'saved-project-chat', status: 'running' };
+  };
+  await h.openConversation('saved-project-chat');
+  await h.runAgentTask('Continue making changes', []);
+  assert.equal(submitted.conversation_id, 'saved-project-chat');
+  assert.equal(submitted.project_id, 'chat-project');
 });

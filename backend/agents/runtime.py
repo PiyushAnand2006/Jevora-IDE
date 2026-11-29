@@ -27,11 +27,11 @@ from backend.agents.repo_map import build_repo_map
 from backend.agents.skills import discover_skills
 from backend.agents.templates import BUILTIN_TEMPLATES, template
 from backend.agents.tools.base import Tool, ToolContext, ToolRegistry, ToolResult, schema
-from backend.agents.workspace_state import WorkspaceSnapshot, read_project_instructions
+from backend.agents.workspace_state import WorkspaceSnapshot, read_project_instructions, unified_diff
 from backend.core.errors import BudgetExceeded
 from backend.core.logging import correlation, get_logger
 from backend.core.paths import WorkspaceGuard
-from backend.decision.schemas import EvidenceItem
+from backend.decision.schemas import DiffPayload, Evidence, EvidenceFactory, EvidenceItem
 from backend.orchestrator.recorder import RunRecorder
 from backend.providers.base import ChatMessage, ChatResponse, ContentPart, ProviderError, ToolCall, ToolSpec
 from backend.providers.router import Binding, CallMeta
@@ -59,6 +59,7 @@ class RunContext:
     recorder: RunRecorder
     scope: RunScope
     workspace: Path
+    workspace_id: str | None = None
     model_override: str | None = None
     snapshot: WorkspaceSnapshot | None = None
     flags: dict[str, bool] = field(default_factory=dict)
@@ -105,6 +106,23 @@ def _text_tool_prompt(tools: list[ToolSpec]) -> str:
     return "\n".join(lines)
 
 
+def _text_tool_transcript(messages: list[ChatMessage]) -> list[ChatMessage]:
+    """Convert native tool turns when a provider requires a text-only request."""
+    output = []
+    for message in messages:
+        if message.tool_calls:
+            calls = "\n".join(
+                "<tool_call>" + json.dumps({"name": call.name, "arguments": call.arguments}) + "</tool_call>"
+                for call in message.tool_calls
+            )
+            output.append(ChatMessage(role="assistant", content=f"{message.content}\n{calls}".strip()))
+        elif message.role == "tool":
+            output.append(ChatMessage(role="user", content=f"Result of {message.name}:\n{message.content}"))
+        else:
+            output.append(message)
+    return output
+
+
 def parse_inline_tool_calls(content: str, names: set[str]) -> list[ToolCall]:
     """Recover tool calls that a model wrote into its text instead of using native tool calling."""
     calls: list[ToolCall] = []
@@ -126,7 +144,7 @@ def parse_inline_tool_calls(content: str, names: set[str]) -> list[ToolCall]:
             continue
         name = data.get("name") or data.get("tool")
         args = data.get("arguments", data.get("parameters", data.get("args", {})))
-        if name in names and isinstance(args, dict):
+        if isinstance(name, str) and name in names and isinstance(args, dict):
             calls.append(ToolCall(id=f"text_call_{index}", name=str(name), arguments=args))
     return calls
 
@@ -272,7 +290,7 @@ class AgentRuntime:
         tool_ctx = ToolContext(app=self.app, run_id=rc.run_id, user_id=rc.user_id, call_id=node.call_id,
                                agent=config, node=node, scope=rc.scope, recorder=rc.recorder,
                                workspace=rc.workspace, guard=rc.guard, sandbox_factory=rc.sandbox,
-                               extras={"runtime": self, "run_context": rc})
+                               workspace_id=rc.workspace_id, extras={"runtime": self, "run_context": rc})
         tools = await self.tools.available(tool_ctx)
         # Native provider web search is controlled by the run flag and does not
         # need the legacy application-side search tool in the model's tool list.
@@ -318,6 +336,7 @@ class AgentRuntime:
         messages = [ChatMessage(role="system", content=system), first]
         text_mode = False
         signatures: Counter[str] = Counter()
+        rejected_subtasks: set[str] = set()
         meta = CallMeta(user_id=rc.user_id, run_id=rc.run_id, call_id=node.call_id, category=chosen_category)
         model_recorded = False
 
@@ -349,7 +368,7 @@ class AgentRuntime:
             convo = messages
             if text_mode:
                 convo = [ChatMessage(role="system", content=system + "\n\n" + _text_tool_prompt(specs)),
-                         *messages[1:]]
+                         *_text_tool_transcript(messages[1:])]
             if history:
                 projected = project_history(history, convo, [] if text_mode else specs,
                                             self.app.settings.context_window_tokens)
@@ -365,6 +384,8 @@ class AgentRuntime:
                     # Many local/OpenAI-compatible servers reject native tool calling with a 400.
                     log.info("model rejected native tools; switching %s to text tool mode", node.call_id)
                     text_mode = True
+                    if stream:
+                        await on_reset()
                     continue
                 raise
             if not model_recorded:
@@ -378,22 +399,32 @@ class AgentRuntime:
             calls = response.tool_calls
             if not calls and names:
                 calls = parse_inline_tool_calls(response.content, names)
+                if calls:
+                    text_mode = True
             if not calls:
                 result.output = response.content.strip()
+                if rejected_subtasks:
+                    raise AgentFailed("delegated work was rejected after retries")
                 return
-            messages.append(ChatMessage(role="assistant", content="" if not text_mode else response.content,
+            if result.tool_calls + len(calls) > config.budget.max_tool_calls:
+                raise BudgetExceeded(f"agent tool-call budget exceeded ({config.budget.max_tool_calls})")
+            messages.append(ChatMessage(role="assistant", content=response.content,
                                         tool_calls=[] if text_mode else calls))
             outcomes = await self._execute_calls(tool_ctx, calls, signatures, result)
             for call, outcome in zip(calls, outcomes, strict=True):
+                if call.name == "spawn_subagent" and "delegation_key" in outcome.data:
+                    key = outcome.data["delegation_key"]
+                    if outcome.ok:
+                        rejected_subtasks.discard(key)
+                    elif not outcome.data.get("advisory"):
+                        rejected_subtasks.add(key)
                 content = outcome.content if len(outcome.content) <= TOOL_RESULT_CHARS else (
                     outcome.content[:TOOL_RESULT_CHARS] + "\n…[truncated]")
                 if text_mode:
                     messages.append(ChatMessage(role="user", content=f"Result of {call.name}:\n{content}"))
                 else:
                     messages.append(ChatMessage(role="tool", content=content, tool_call_id=call.id, name=call.name))
-            if result.tool_calls > config.budget.max_tool_calls:
-                raise BudgetExceeded(f"agent tool-call budget exceeded ({result.tool_calls})")
-        result.output = (result.output or "") + "\n[stopped: step limit reached]"
+        raise BudgetExceeded(f"agent step limit reached ({config.budget.max_steps})")
 
     async def _execute_calls(self, ctx: ToolContext, calls: list[ToolCall], signatures: Counter[str],
                              result: AgentResult) -> list[ToolResult]:
@@ -437,36 +468,6 @@ def _preview_args(args: dict[str, Any]) -> dict[str, Any]:
         else:
             out[key] = value
     return out
-
-
-async def _subagent_verdict(ctx: ToolContext, rc: RunContext, child: AgentConfig,
-                            result: AgentResult) -> str:
-    """Governance: Jevora judges the subagent's work on its evidence and the
-    verdict is returned to the assigning agent, which can re-dispatch with the
-    feedback until the result satisfies the task (the LangGraph loop bounds it)."""
-    if rc.mode == "chat":
-        return ""  # plain chats: no governance verdicts
-    try:
-        from backend.decision.schemas import Evidence
-        from backend.orchestrator.nodes.verifier import feedback_from
-
-        evidence = Evidence(items=result.evidence)
-        outcome = await ctx.app.decisions.confirm_completion(
-            {"mode": "subagent", "subagent": child.name, "status": result.status,
-             "has_output": bool(result.output.strip()), "evidence_items": len(result.evidence)},
-            evidence, recorder=rc.recorder, call_id=result.call_id)
-        res = outcome.result
-        if res.choice == "complete":
-            return (f"\n\nJevora verdict: ACCEPTED (engine={res.engine}, confidence={res.confidence:.2f}). "
-                    f"Reason: {res.reason}")
-        feedback = feedback_from(evidence, res.reason)
-        return (f"\n\nJevora verdict: NOT ACCEPTED (engine={res.engine}, confidence={res.confidence:.2f}). "
-                f"Reason: {res.reason}\nVerification feedback from tool evidence:\n{feedback}\n"
-                "If the work does not satisfy the task, re-dispatch spawn_subagent with a refined task and this "
-                "feedback as the context; otherwise fix the problems yourself with your tools.")
-    except Exception:
-        log.exception("subagent governance verdict failed for '%s' (non-fatal)", child.name)
-        return ""
 
 
 class SpawnSubagent(Tool):
@@ -519,14 +520,50 @@ class SpawnSubagent(Tool):
         if key == parent.key or any(a.key == key for a in parent.ancestors()):
             return ToolResult(ok=False, content="refused: cycle detected — an ancestor is already working on "
                                                 "this exact task")
-        parent.spawned += 1  # reserve the slot before the first await
-        result = await runtime.run_agent(rc, child, task, role=child.template or child.name, parent=parent,
-                                         context=str(args.get("context") or ""))
-        summary = f"subagent '{child.name}' finished with status {result.status}"
-        if result.files_changed:
-            summary += f"; files changed: {', '.join(result.files_changed[:20])}"
-        verdict = await _subagent_verdict(ctx, rc, child, result)
-        ok = result.status == "done"
-        return ToolResult(ok=ok, content=f"{summary}{verdict}\n\n{result.output[:6000]}",
-                          evidence=result.evidence, files_changed=result.files_changed,
-                          data={"call_id": result.call_id, "status": result.status, "model": result.model})
+        from backend.orchestrator.nodes.verifier import feedback_from
+
+        parent.spawned += 1  # reserve the delegated task's slot before the first await
+        before = await asyncio.to_thread(WorkspaceSnapshot.capture, rc.workspace)
+        context = str(args.get("context") or "")
+        attempts = max(1, min(3, settings.iteration_ceiling))
+        changes: set[str] = set()
+        requires_tests = requires_execution = False
+        for attempt in range(1, attempts + 1):
+            result = await runtime.run_agent(rc, child, task, role=child.template or child.name, parent=parent,
+                                             context=context)
+            changes.update(result.files_changed)
+            evidence = Evidence(items=list(result.evidence))
+            if changes:
+                _, stats = await asyncio.to_thread(unified_diff, before, paths=changes)
+                payload = DiffPayload.model_validate(stats)
+                evidence = evidence.merged([EvidenceFactory.make("diff", "workspace_diff", payload, result.call_id)])
+            requires_tests |= evidence.latest("test_result") is not None
+            executed = evidence.latest("execution_log")
+            requires_execution |= executed is not None and (executed.exit_code != 0 or executed.timed_out)
+            verdict = await ctx.app.decisions.confirm_completion(
+                {"mode": "subagent", "agent_status": result.status, "attempt": attempt,
+                 "requires_tests": requires_tests, "requires_execution": requires_execution},
+                evidence, recorder=rc.recorder, call_id=result.call_id)
+            accepted = verdict.result.choice == "complete"
+            reason = verdict.result.reason
+            feedback = feedback_from(evidence, reason)
+            # Advisory work can be passed to the parent for review, but a narrative alone cannot verify it.
+            advisory = attempt == 1 and result.status == "done" and not evidence.items
+            if accepted or verdict.result.choice == "escalate" or advisory:
+                break
+            if attempt < attempts:
+                ctx.emit("run.rework", {"target": child.name, "reason": reason, "iteration": attempt,
+                                         "rejected_call_id": result.call_id})
+                context = (f"{args.get('context') or ''}\n\n"
+                           f"Verification feedback for your previous attempt:\n{feedback}\n"
+                           f"Runtime error: {result.error or 'none'}")
+
+        status = "ACCEPTED" if accepted else "NOT ACCEPTED"
+        summary = f"Subagent '{child.name}': {status} after {attempt} attempt(s). {reason}"
+        if not accepted:
+            summary += f"\n{feedback}\nThe assigning agent must inspect the work before relying on it."
+        return ToolResult(ok=accepted, content=f"{summary}\n\n{result.output[:6000]}",
+                          evidence=evidence.items, files_changed=sorted(changes),
+                          data={"call_id": result.call_id, "status": result.status,
+                                "verified": accepted, "attempts": attempt, "model": result.model,
+                                "delegation_key": key, "advisory": advisory})

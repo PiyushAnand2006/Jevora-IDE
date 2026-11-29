@@ -40,7 +40,17 @@ class GraphState(TypedDict, total=False):
     worker_status: str
     worker_error: str | None
     worker_call_id: str | None
+    worker_evidence: list[dict[str, Any]]
+    tester_evidence: list[dict[str, Any]]
+    stage_failure: str | None
+    stage_error: str | None
+    stage_call_id: str | None
+    retry_node: str | None
+    retry_target: str | None
     tests_written: bool
+    tester_files: list[str]
+    tester_author_id: str
+    repair_tests: bool
     review: str
     reviewed: bool
     requires_tests: bool

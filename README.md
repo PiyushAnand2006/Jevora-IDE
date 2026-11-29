@@ -3,7 +3,7 @@
 An agent-native, local-first IDE: a pool of dynamically created agents
 (plan → code → test → verify) coordinated by a LangGraph orchestrator and
 governed by a non-generative decision layer (**Jevora** — Rules engine, with
-Laya as a shadow engine), with sandboxed execution, automatic screen testing
+JEV as a shadow engine), with sandboxed execution, automatic screen testing
 via browser control, an Obsidian vault for portable history, and a Windows
 desktop app with auto-update.
 
@@ -12,15 +12,18 @@ desktop app with auto-update.
 - **Agent orchestration** — planner → coder → tester → critic → verifier loops;
   agents spawn subagents recursively, and every subagent's work is judged by the
   decision layer on signed evidence (never self-reports). Unsatisfactory work is
-  re-dispatched with evidence-based feedback until it passes, then bounded by
-  escalation to the user.
+  re-dispatched with evidence-based feedback. Failed implementation checks return
+  to the coding agent, while attributable test-author or review failures return
+  to that stage. Revised work runs through the checks again, with escalation
+  when the retry budget runs out. Jev answers yes/no at eligible acceptance
+  checkpoints. Local rules handle failed checks, routing and retry limits.
 - **Auto model routing** — the router ranks saved provider models by recent
   health and routes per mode: chat → best available model; build → classified
   complexity → reasoning/fast tier; analysis → reasoning; research → retrieval.
   Dead models (404/hang) are demoted automatically; every call has a hard
   wall-clock deadline.
 - **Sandboxed execution** — Docker containers (CPU/memory/PID limits, dropped
-  capabilities, optional gVisor) with automatic fallback to host execution for
+  capabilities, optional gVisor) with opt-in host execution for
   consumer installs; per-sandbox network allow-lists via a host-side proxy.
 - **Browser control** — Playwright headless Chromium sessions and OS-level
   desktop capture for automatic UI testing; bundled with the desktop app.
@@ -49,13 +52,13 @@ desktop app with auto-update.
 Grab `Jevora-IDE-Setup-<version>.exe` from
 [GitHub Releases](https://github.com/PiyushAnand2006/Jevora-IDE/releases),
 install, and launch from the desktop icon. The installer bundles the backend,
-the UI, and a headless Chromium for browser control — no Python, Node or Docker
-required. Installed apps check GitHub for updates automatically and offer a
-one-click **Restart to update**.
+the UI, and a headless Chromium for browser control. The window can launch
+without Python, Node, or Docker installed. Installed apps check GitHub for
+updates automatically and offer a one-click **Restart to update**.
 
-> On machines where a security product blocks Chromium's sandbox broker, the
-> shipped shortcuts pass `--no-sandbox` (the installer also sets
-> `JEVORA_DISABLE_SANDBOX=1`); renderer isolation is disabled on such installs.
+> The desktop renderer is sandboxed by default. Agent commands and the terminal
+> use Docker when available. To opt into host execution, set
+> `LOCAL_UNSAFE_EXEC=true` in the desktop profile's `.env` and restart Jevora.
 
 ## Quickstart (web, from source)
 
