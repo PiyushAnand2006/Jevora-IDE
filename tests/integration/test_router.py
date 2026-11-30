@@ -55,7 +55,7 @@ async def test_retries_429_then_succeeds_and_records_usage(harness: AppHarness, 
     await add_mock_provider(harness.client, mock_llm)
     mock_llm.replies(MockReply(status=429, headers={"retry-after": "0"}), MockReply(content="after retry"))
     response = await harness.ctx.router.chat(_meta(harness), [ChatMessage(role="user", content="hi")],
-                                             category="fast_classification")
+                                             model="mock-mini", category="fast_classification")
     assert response.content == "after retry"
     assert response.attempts == 2
     async with harness.ctx.sessions() as session:
@@ -73,6 +73,33 @@ async def test_fallback_to_next_binding_on_failure(harness: AppHarness, mock_llm
     response = await harness.ctx.router.chat(_meta(harness), [ChatMessage(role="user", content="hi")],
                                              category="heavy_reasoning")
     assert response.content == "from fallback" and response.fallback_used and response.model == "mock-mini"
+
+
+@pytest.mark.parametrize("status", [429, 503, 529])
+async def test_auto_switches_without_retrying_busy_model(
+    harness: AppHarness, mock_llm: MockLLM, status: int,
+) -> None:
+    await add_mock_provider(harness.client, mock_llm)
+    mock_llm.handler = lambda body: (
+        MockReply(status=status, headers={"retry-after": "60"}) if body["model"] == "mock-pro"
+        else MockReply(content="fallback"))
+    response = await harness.ctx.router.chat(_meta(harness), [ChatMessage(role="user", content="hi")],
+                                             category="heavy_reasoning")
+    assert response.fallback_used and response.model == "mock-mini"
+    assert [request["model"] for request in mock_llm.requests] == ["mock-pro", "mock-mini"]
+
+
+async def test_auto_switches_after_short_deadline(harness: AppHarness, mock_llm: MockLLM) -> None:
+    await add_mock_provider(harness.client, mock_llm)
+    harness.ctx.settings.provider_auto_failover_timeout_s = 0.25
+    mock_llm.handler = lambda body: (
+        MockReply(content="late", delay=1.0) if body["model"] == "mock-pro" else MockReply(content="fallback"))
+    response = await harness.ctx.router.chat(_meta(harness), [ChatMessage(role="user", content="hi")],
+                                             category="heavy_reasoning")
+    assert response.content == "fallback" and response.fallback_used
+    async with harness.ctx.sessions() as session:
+        failed = await session.scalar(select(LLMCall).where(LLMCall.status == "error"))
+    assert failed is not None and "exceeded 0.25s" in (failed.error or "")
 
 
 async def test_provider_down_mid_stream_falls_back(harness: AppHarness, mock_llm: MockLLM) -> None:
@@ -112,6 +139,7 @@ async def test_all_bindings_fail_raises(harness: AppHarness, mock_llm: MockLLM) 
 async def test_circuit_breaker_opens(harness: AppHarness, mock_llm: MockLLM) -> None:
     await add_mock_provider(harness.client, mock_llm)
     mock_llm.replies(MockReply(status=503))
+    harness.ctx.router.breakers.threshold = 2
     for _ in range(2):
         with pytest.raises(ProviderError):
             await harness.ctx.router.chat(_meta(harness), [ChatMessage(role="user", content="hi")])

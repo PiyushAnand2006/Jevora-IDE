@@ -86,7 +86,7 @@ async def execute_in_sandbox(ctx: ToolContext, command: str, cwd: str = ".", tim
 class RunCommand(Tool):
     name = "run_command"
     description = ("Run a shell command in the project's sandbox (workspace mounted at the current directory). "
-                   "Network is disabled by default. Returns exit code, stdout and stderr.")
+                   "Network availability depends on the active sandbox. Returns exit code, stdout and stderr.")
     permission = "terminal.run"
     parameters = schema({"command": {"type": "string"}, "cwd": {"type": "string", "default": "."},
                          "timeout": {"type": "integer"}}, ["command"])

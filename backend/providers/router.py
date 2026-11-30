@@ -426,6 +426,7 @@ class ProviderRouter:
                 raise ProviderUnavailable(f"No selected provider binding supports '{require_capability}'.")
         if not chain:
             raise NoProviderConfigured("No model provider is configured.")
+        auto = chain[0].source != "explicit"
         wants_vision = any(m.has_images() for m in messages)
         if wants_vision:
             chain = sorted(chain, key=lambda b: 0 if b.capabilities.get("vision") else 1)
@@ -449,22 +450,28 @@ class ProviderRouter:
             # whole chat until the reset window elapsed).
             breaker = self.breakers.get(f"{binding.provider_id}:{binding.model}")
             started = time.perf_counter()
+            has_fallback = auto and any(b.provider_id in providers for b in chain[index + 1:])
+            timeout = self.settings.provider_call_timeout_s
+            if has_fallback:
+                timeout = min(timeout, self.settings.provider_auto_failover_timeout_s)
+            sent_delta = False
+
+            async def track_delta(text: str) -> None:
+                nonlocal sent_delta
+                if on_delta is not None:
+                    sent_delta = True
+                    await on_delta(text)
 
             async def attempt(adapter: Any = adapter, request: ChatRequest = request,
                               provider_id: str = binding.provider_id,
-                              model_name: str = binding.model) -> ChatResponse:
-                async with self._semaphore(provider_id):
-                    # Total wall-clock cap: httpx's per-read timeout never fires on a
-                    # streaming response that keeps trickling bytes, which used to
-                    # hang a run for many minutes on a dead model.
-                    try:
-                        async with asyncio.timeout(self.settings.provider_call_timeout_s):
-                            result: ChatResponse = await adapter.chat(request, on_delta if stream else None)
-                            return result
-                    except TimeoutError:
-                        raise ProviderError(
-                            f"provider call exceeded {self.settings.provider_call_timeout_s:.0f}s "
-                            f"on {model_name}", retryable=False) from None
+                              model_name: str = binding.model, timeout: float = timeout) -> ChatResponse:
+                try:
+                    # Bound the local provider queue and the response with one deadline.
+                    async with asyncio.timeout(timeout), self._semaphore(provider_id):
+                        result: ChatResponse = await adapter.chat(request, track_delta if stream and on_delta else None)
+                        return result
+                except TimeoutError:
+                    raise ProviderError(f"provider call exceeded {timeout:g}s on {model_name}") from None
 
             async def retry_hook(n: int, exc: ProviderError, delay: float, binding: Binding = binding) -> None:
                 log.warning("retrying %s (attempt %d) after %.2fs: %s", binding.ref, n, delay, exc)
@@ -473,7 +480,8 @@ class ProviderRouter:
 
             try:
                 response, attempts = await call_with_retries(
-                    attempt, breaker=breaker, max_retries=self.settings.provider_max_retries,
+                    attempt, breaker=breaker,
+                    max_retries=0 if has_fallback else self.settings.provider_max_retries,
                     base=self.settings.provider_backoff_base_s, cap=self.settings.provider_backoff_cap_s,
                     on_retry=retry_hook)
             except ProviderError as exc:
@@ -481,7 +489,7 @@ class ProviderRouter:
                 await self._record(meta, binding, None, str(exc), latency)
                 last_error = exc
                 log.warning("binding %s failed (%s); trying next fallback", binding.ref, exc)
-                if exc.partial and on_reset is not None:
+                if (exc.partial or sent_delta) and on_reset is not None:
                     await on_reset()
                 continue
             response.provider_id = binding.provider_id

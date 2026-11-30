@@ -11,6 +11,7 @@ import asyncio
 import dataclasses
 import json
 import re
+import sys
 import time
 from collections import Counter
 from collections.abc import Awaitable, Callable
@@ -186,6 +187,10 @@ class AgentRuntime:
         parts.append(
             f"Environment: workspace root is '.', commands run in a {sandbox_kind} sandbox; today is {today}."
         )
+        if sandbox_kind == "local" and sys.platform == "win32":
+            parts.append("run_command uses Windows cmd.exe. Use cmd.exe syntax and workspace-relative paths.")
+        elif sandbox_kind in ("docker", "local"):
+            parts.append("run_command uses a POSIX shell. Use workspace-relative paths.")
         try:
             instructions = await asyncio.to_thread(read_project_instructions, rc.workspace)
         except Exception:  # never fail a run over an unreadable instructions file
@@ -338,7 +343,6 @@ class AgentRuntime:
         signatures: Counter[str] = Counter()
         rejected_subtasks: set[str] = set()
         meta = CallMeta(user_id=rc.user_id, run_id=rc.run_id, call_id=node.call_id, category=chosen_category)
-        model_recorded = False
 
         async def on_delta(text: str) -> None:
             rc.recorder.emit("token.delta", {"text": text, "role": role}, call_id=node.call_id,
@@ -373,6 +377,7 @@ class AgentRuntime:
                 projected = project_history(history, convo, [] if text_mode else specs,
                                             self.app.settings.context_window_tokens)
                 convo = [convo[0], *projected, *convo[1:]]
+            rc.recorder.emit("agent.waiting_for_model", {}, call_id=node.call_id)
             try:
                 response = await self.app.router.chat(
                     meta, convo, bindings=bindings, tools=None if text_mode else (specs or None), stream=stream,
@@ -388,10 +393,12 @@ class AgentRuntime:
                         await on_reset()
                     continue
                 raise
-            if not model_recorded:
+            if (result.model, result.provider_id) != (response.model, response.provider_id):
                 await rc.recorder.set_call_model(node.call_id, response.model, response.provider_id)
                 result.model, result.provider_id = response.model, response.provider_id
-                model_recorded = True
+            if response.fallback_used and chosen_category != "explicit":
+                # Keep the working binding first for later turns of this agent call.
+                bindings.sort(key=lambda b: (b.model, b.provider_id) != (response.model, response.provider_id))
             for source in response.sources:
                 if source.get("location") and all(existing.get("location") != source["location"]
                                                   for existing in result.sources):

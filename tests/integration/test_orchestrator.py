@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -65,6 +66,14 @@ async def test_build_mode_happy_path_two_tiers(
     root = Path(project["root_path"])
     assert (root / "calc.py").is_file()
     assert not (harness.ctx.settings.workspace_root / "calc.py").exists()
+    first_coder_turn = next(turn for turn in brain.turns if turn.role == "coder" and turn.step == 0)
+    system_prompt = first_coder_turn.messages[0]["content"]
+    assert "scaffold the source and configuration before querying registries" in system_prompt
+    expected_shell = "Windows cmd.exe" if sys.platform == "win32" else "a POSIX shell"
+    assert f"run_command uses {expected_shell}" in system_prompt
+    coder_id = next(row.id for row in rows if row.role == "coder")
+    coder_events = [event.type for event in harness.ctx.events.history(run_id) if event.call_id == coder_id]
+    assert coder_events.index("agent.waiting_for_model") < coder_events.index("tool.call")
     next_coder_turn = next(turn for turn in brain.turns if turn.role == "coder" and turn.step == 1)
     tool_ids = [message["tool_call_id"] for message in next_coder_turn.messages if message["role"] == "tool"]
     assert tool_ids == ["w1", "w2"]

@@ -20,7 +20,8 @@ async def calls_for(harness: AppHarness, run_id: str) -> list[AgentCall]:
                                           .order_by(AgentCall.started_at)))
 
 
-async def test_agent_tool_loop_writes_files(harness: AppHarness, mock_llm: MockLLM) -> None:
+@pytest.mark.parametrize("busy_model", [False, True])
+async def test_agent_tool_loop_writes_files(harness: AppHarness, mock_llm: MockLLM, busy_model: bool) -> None:
     await add_mock_provider(harness.client, mock_llm)
 
     def coder(turn: Turn) -> MockReply | None:
@@ -31,13 +32,19 @@ async def test_agent_tool_loop_writes_files(harness: AppHarness, mock_llm: MockL
         return MockReply(content="Created hello.py")
 
     Brain().on(coder).install(mock_llm)
+    if busy_model:
+        reply = mock_llm.handler
+        mock_llm.handler = lambda body: MockReply(status=429) if body["model"] == "mock-pro" else reply(body)
     rc = await make_run_context(harness.ctx)
     result = await harness.ctx.runtime.run_agent(rc, template("coder"), "create hello.py")
     assert result.status == "done" and result.output == "Created hello.py"
     assert result.files_changed == ["hello.py"]
     assert (rc.workspace / "hello.py").read_text() == "print('hello')\n"
     rows = await calls_for(harness, rc.run_id)
-    assert rows[0].status == "done" and rows[0].model_used == "mock-pro" and rows[0].tokens > 0
+    assert rows[0].status == "done" and rows[0].tokens > 0
+    assert rows[0].model_used == ("mock-mini" if busy_model else "mock-pro")
+    if busy_model:
+        assert [request["model"] for request in mock_llm.requests] == ["mock-pro", "mock-mini", "mock-mini"]
     types = [e.type for e in harness.ctx.events.history(rc.run_id)]
     assert {"agent.started", "tool.call", "tool.result", "agent.finished"} <= set(types)
 

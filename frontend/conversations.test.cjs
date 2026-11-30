@@ -400,3 +400,28 @@ test('finished build shows recorded verification in collapsed details', async ()
   assert.match(view.el.innerHTML, /<details class="run-verification" hidden>/);
   assert.match(view.decisionEl.textContent, /confirm_done \(95% confidence\).*1 retry.*Checks passed/);
 });
+
+test('agent timeline distinguishes model waits from commands and shows the timeout', async () => {
+  const h = harness();
+  await h.modes.find(({ dataset }) => dataset.mode === 'build').click();
+  h.api.post = async () => ({ id: 'build-run', conversation_id: 'build-chat', status: 'running' });
+  await h.runAgentTask('Create a calendar', []);
+  const view = h.getState().views[0];
+  const callId = 'coder';
+  const send = (type, data) => view.handle({ type, call_id: callId, data });
+  send('agent.started', { role: 'coder' });
+  const node = view.nodes.get(callId);
+  const status = node.querySelector('.tn-status');
+  send('agent.waiting_for_model', {});
+  assert.equal(status.textContent, 'Waiting for model');
+  send('tool.call', { tool: 'terminal', command: 'npm install' });
+  assert.equal(status.textContent, 'Running command');
+  send('tool.result', {
+    tool: 'run_command', ok: false, preview: 'npm install timed out', data: { timed_out: true },
+  });
+  const failure = node.querySelector(':scope > .tn-events').children.at(-1);
+  assert.match(failure.textContent, /Command timed out/);
+  assert.equal(failure.title, 'npm install timed out');
+  send('agent.waiting_for_model', {});
+  assert.equal(status.textContent, 'Waiting for model');
+});

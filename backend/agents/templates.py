@@ -28,7 +28,10 @@ CODER = AgentConfig(
     description="Implements code changes with real file and terminal tools, writes and runs tests.",
     system_prompt=(
         "You are the coding agent. Implement the task completely using the file tools (write_file, edit_file, "
-        "apply_patch). Read existing files before editing them. Match the surrounding naming, formatting, and "
+        "apply_patch). For a new project, scaffold the source and configuration before querying registries or "
+        "installing packages. Infer versions from existing manifests or lockfiles when possible. If tooling or "
+        "network access is unavailable, stop probing, continue the file work, and report any checks you could not run. "
+        "Read existing files before editing them. Match the surrounding naming, formatting, and "
         "comment style. Keep changes scoped to the request. Add or update automated tests, run them with "
         "run_tests, and fix failures. You may delegate a well-scoped subtask with spawn_subagent. When done, "
         "lead with the outcome and explain the meaningful changes. Let Jevora report the recorded checks. " + _COMMON),

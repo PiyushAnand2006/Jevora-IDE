@@ -1171,12 +1171,13 @@ document.addEventListener('DOMContentLoaded', () => {
       return el;
     }
 
-    addEvent(callId, text) {
+    addEvent(callId, text, detail = '') {
       const node = this.nodes.get(callId);
       if (!node) return;
       const events = node.querySelector(':scope > .tn-events');
       const line = document.createElement('div');
       line.textContent = text;
+      if (detail) line.title = detail;
       events.appendChild(line);
       while (events.children.length > 6) events.removeChild(events.firstChild);
     }
@@ -1210,13 +1211,27 @@ document.addEventListener('DOMContentLoaded', () => {
           if (data.model) node.querySelector('.tn-model').textContent = data.model;
           break;
         }
-        case 'tool.call':
+        case 'agent.waiting_for_model': {
+          const node = this.nodes.get(event.call_id);
+          if (node) node.querySelector('.tn-status').textContent = 'Waiting for model';
+          break;
+        }
+        case 'tool.call': {
+          const node = this.nodes.get(event.call_id);
+          if (node) node.querySelector('.tn-status').textContent = data.tool === 'terminal' ? 'Running command' : 'Running';
           if (data.tool === 'terminal') this.addEvent(event.call_id, `$ ${data.command}`);
           else if (data.tool === 'screen') this.addEvent(event.call_id, `screen ${data.action?.action || ''}`);
           else this.addEvent(event.call_id, `→ ${data.tool} ${data.arguments?.path || ''}`.trim());
           break;
+        }
         case 'tool.result':
-          if (data.ok === false) this.addEvent(event.call_id, `✗ ${data.tool}: ${(data.preview || '').slice(0, 80)}`);
+          if (data.ok === false) {
+            const preview = data.preview || '';
+            const result = data.data;
+            const summary = result?.timed_out ? 'Command timed out'
+              : Number.isInteger(result?.exit_code) ? `Exit code ${result.exit_code}` : preview.slice(0, 80);
+            this.addEvent(event.call_id, `✗ ${data.tool}: ${summary}`, preview);
+          }
           break;
         case 'run.rework':
           this.addEvent(event.call_id, `Retrying ${data.target}: ${data.reason}`);
@@ -1230,12 +1245,15 @@ document.addEventListener('DOMContentLoaded', () => {
             if (node) node.querySelector('.tn-decision').textContent = `⟶ ${data.choice} (${Math.round(data.confidence * 100)}%)`;
           }
           break;
-        case 'token.delta':
+        case 'token.delta': {
+          const node = this.nodes.get(event.call_id);
+          if (node) node.querySelector('.tn-status').textContent = 'Generating';
           this.streamed += data.text || '';
           if (this.streamed) this.typingEl.style.display = 'none';
           this.streamEl.textContent = this.streamed;
           scrollMessagesToBottom();
           break;
+        }
         case 'token.reset':
           this.streamed = '';
           this.streamEl.textContent = '';
