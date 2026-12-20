@@ -7,6 +7,7 @@ import hashlib
 import os
 import stat
 from collections.abc import Callable, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -38,32 +39,36 @@ def read_project_instructions(workspace: Path) -> tuple[str, str] | None:
     return None
 
 
-def _is_junction(path: str) -> bool:
-    if os.name != "nt":
-        return False
-    try:
-        return bool(os.lstat(path).st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT)
-    except OSError:
-        return True
-
-
 def iter_files(root: Path, max_files: int | None = MAX_FILES) -> Iterator[tuple[str, os.stat_result]]:
+    # DirEntry caches metadata on Windows, avoiding a separate stat per file.
+    pending = [(os.fspath(root), "")]
     count = 0
-    for dirpath, dirnames, filenames in os.walk(root):
-        dirnames[:] = sorted(d for d in dirnames if d not in IGNORED_DIRS and not d.startswith(".jevora")
-                            and not _is_junction(os.path.join(dirpath, d)))
-        for name in sorted(filenames):
-            full = Path(dirpath) / name
+    while pending:
+        directory, prefix = pending.pop()
+        try:
+            with os.scandir(directory) as entries:
+                ordered = sorted(entries, key=lambda item: item.name)
+        except OSError:
+            continue
+        children = []
+        for entry in ordered:
             try:
-                st = full.lstat()
+                st = entry.stat(follow_symlinks=False)
             except OSError:
                 continue
-            if not stat.S_ISREG(st.st_mode):
-                continue
-            yield full.relative_to(root).as_posix(), st
-            count += 1
-            if max_files is not None and count >= max_files:
-                return
+            rel = prefix + entry.name
+            if stat.S_ISDIR(st.st_mode):
+                if entry.name in IGNORED_DIRS or entry.name.startswith(".jevora"):
+                    continue
+                if os.name == "nt" and st.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+                    continue
+                children.append((entry.path, rel + "/"))
+            elif stat.S_ISREG(st.st_mode):
+                yield rel, st
+                count += 1
+                if max_files is not None and count >= max_files:
+                    return
+        pending.extend(reversed(children))
 
 
 @dataclass
@@ -83,25 +88,44 @@ class WorkspaceSnapshot:
     @classmethod
     def capture(cls, root: Path, with_content: bool = True) -> WorkspaceSnapshot:
         snap = cls(root=root)
-        total = 0
         # Revert must distinguish new files from existing files beyond the search limit.
-        for rel, st in iter_files(root, None):
-            entry = FileEntry(size=st.st_size, mtime_ns=st.st_mtime_ns)
-            if with_content and st.st_size <= MAX_TEXT_BYTES and total < MAX_TOTAL_TEXT:
-                try:
-                    data = (root / rel).read_bytes()
-                except OSError:
-                    data = b""
-                entry.sha1 = hashlib.sha1(data, usedforsecurity=False).hexdigest()
-                entry.binary = is_binary(data[:8192])
-                if not entry.binary:
-                    try:
-                        entry.text = data.decode("utf-8")
-                    except UnicodeDecodeError:
-                        entry.binary = True
-                    else:
-                        total += len(data)
-            snap.files[rel] = entry
+        snap.files = {rel: FileEntry(size=st.st_size, mtime_ns=st.st_mtime_ns)
+                      for rel, st in iter_files(root, None)}
+        if not with_content:
+            return snap
+
+        def read(rel: str) -> bytes | None:
+            if not snap.files[rel].size:
+                return b""
+            try:
+                with (root / rel).open("rb") as handle:
+                    data = handle.read(MAX_TEXT_BYTES + 1)
+                return data if len(data) <= MAX_TEXT_BYTES else None
+            except OSError:
+                return None
+
+        names = [name for name, entry in snap.files.items() if entry.size <= MAX_TEXT_BYTES]
+        total = 0
+        # Bound outstanding reads and apply the text budget in stable path order.
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            for start in range(0, len(names), 64):
+                if total >= MAX_TOTAL_TEXT:
+                    break
+                batch = names[start:start + 64]
+                results = pool.map(read, batch) if len(batch) >= 32 else map(read, batch)
+                for rel, data in zip(batch, results, strict=True):
+                    if data is None or total + len(data) > MAX_TOTAL_TEXT:
+                        continue
+                    entry = snap.files[rel]
+                    entry.sha1 = hashlib.sha1(data, usedforsecurity=False).hexdigest()
+                    entry.binary = is_binary(data[:8192])
+                    if not entry.binary:
+                        try:
+                            entry.text = data.decode("utf-8")
+                        except UnicodeDecodeError:
+                            entry.binary = True
+                        else:
+                            total += len(data)
         return snap
 
     def changes(self) -> dict[str, list[str]]:

@@ -21,6 +21,7 @@ jobs:
       - run: docker build -t jevora-sandbox:latest -f docker/sandbox.Dockerfile docker
       - name: Verify isolated execution and agent build
         run: |
+          python -m pytest tests/unit/test_agent_shipping.py -q -k snapshot
           python -m pytest tests/integration/test_docker_sandbox.py tests/e2e -m docker -q --timeout=420 --junitxml=docker.xml
           python -c "import xml.etree.ElementTree as ET; root=ET.parse('docker.xml'); assert len(root.findall('.//testcase')) >= 8 and not root.findall('.//skipped')"
 
