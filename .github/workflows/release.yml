@@ -2,13 +2,32 @@ name: Release
 
 on:
   push:
+    branches: ['validation/release-*']
     tags: ['v*']
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
+  sandbox:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - run: python -m pip install -r requirements-dev.txt
+      - run: docker build -t jevora-sandbox:latest -f docker/sandbox.Dockerfile docker
+      - name: Verify isolated execution and agent build
+        run: |
+          python -m pytest tests/integration/test_docker_sandbox.py tests/e2e -m docker -q --timeout=420 --junitxml=docker.xml
+          python -c "import xml.etree.ElementTree as ET; root=ET.parse('docker.xml'); assert len(root.findall('.//testcase')) >= 8 and not root.findall('.//skipped')"
+
   build:
+    permissions:
+      contents: write
+    needs: sandbox
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -30,6 +49,9 @@ jobs:
       - name: Install desktop dependencies
         run: |
           npm ci
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm audit --omit=dev --audit-level=high
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -m playwright install chromium
 
       - name: Stage bundled browsers for packaging
@@ -52,23 +74,37 @@ jobs:
         env:
           PLAYWRIGHT_BROWSERS_PATH: ${{ github.workspace }}\.pw-browsers
 
-      - name: Smoke-test the Windows installer and installed app
+      - name: Verify update metadata and upgrade a previous Windows installation
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           $profile = Join-Path $env:RUNNER_TEMP "jevora-smoke"
           $installDir = Join-Path $env:RUNNER_TEMP "jevora-install"
-          $version = $env:GITHUB_REF_NAME.TrimStart('v')
-          $installer = Join-Path $PWD "release/Jevora-IDE-Setup-$version.exe"
-          $setup = Start-Process -FilePath $installer -ArgumentList "/S", "/D=$installDir" -WindowStyle Hidden -PassThru
-          if (!$setup.WaitForExit(120000) -or $setup.ExitCode -ne 0) { throw "Windows installation failed" }
+          $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -ne "v$version") { throw "Tag mismatch" }
+          gh release download v0.5.7 --pattern 'Jevora-IDE-Setup-0.5.7.exe' --pattern 'latest.yml' --dir $env:RUNNER_TEMP
+          if ($LASTEXITCODE -ne 0) { throw "Previous release unavailable" }
+          python packaging/check_update.py $env:RUNNER_TEMP 0.5.7
+          if ($LASTEXITCODE -ne 0) { throw "Previous installer checksum mismatch" }
+          python packaging/check_update.py release $version
+          if ($LASTEXITCODE -ne 0) { throw "Update metadata mismatch" }
+          $old = Join-Path $env:RUNNER_TEMP "Jevora-IDE-Setup-0.5.7.exe"
+          $setup = Start-Process -FilePath $old -ArgumentList "/S", "/D=$installDir" -WindowStyle Hidden -PassThru
+          if (!$setup.WaitForExit(120000) -or $setup.ExitCode -ne 0) { throw "Previous installation failed" }
           $app = Join-Path $installDir "Jevora IDE.exe"
+          if ((Get-Item $app).VersionInfo.ProductVersion -notlike "0.5.7*") { throw "Unexpected base version" }
+          $installer = Join-Path $PWD "release/Jevora-IDE-Setup-$version.exe"
+          $setup = Start-Process -FilePath $installer -ArgumentList "/S", "--updated" -WindowStyle Hidden -PassThru
+          if (!$setup.WaitForExit(120000) -or $setup.ExitCode -ne 0) { throw "Windows installation failed" }
           $process = Start-Process -FilePath $app -ArgumentList "--smoke-test", ('--user-data-dir="' + $profile + '"') -WindowStyle Hidden -PassThru
           if (!$process.WaitForExit(165000)) { throw "Packaged app smoke test timed out" }
           $report = Get-Content (Join-Path $profile "smoke-report.json") -Raw | ConvertFrom-Json
-          if ($process.ExitCode -ne 0 -or $report.state -ne 'ready' -or !$report.packaged -or !$report.rendererReady) {
+          if ($report.version -ne $version -or $process.ExitCode -ne 0 -or $report.state -ne 'ready' -or !$report.packaged -or !$report.rendererReady) {
             throw ($report | ConvertTo-Json -Depth 4)
           }
 
       - name: Publish release
+        if: github.ref_type == 'tag'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |

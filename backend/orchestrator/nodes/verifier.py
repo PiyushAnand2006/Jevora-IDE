@@ -156,7 +156,10 @@ async def escalate(o: Orchestrator, state: GraphState) -> dict[str, Any]:
             question=question, options=ESCALATION_OPTIONS, kind="decision", decision_id=decision_id,
             call_id=state.get("stage_call_id") or state.get("worker_call_id"),
             context={"reason": reason, "iteration": state.get("iteration", 0), "verification": verification})
-        summary = (state.get("worker_output") or "").strip()
+        tests = evidence_of(state).latest("test_result")
+        summary = (f"Last test run: {tests.passed} passed, {tests.failed} failed, "
+                   f"{tests.errors} errors, {tests.skipped} skipped (exit {tests.exit_code})."
+                   if tests is not None else "")
         await set_status(o, state, "escalated", final_output=(
             f"Needs your decision: {reason}\n\n{summary}".strip()), iteration_count=state.get("iteration", 0))
     else:

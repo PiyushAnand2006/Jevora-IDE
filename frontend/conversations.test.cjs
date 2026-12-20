@@ -414,6 +414,9 @@ test('agent timeline distinguishes model waits from commands and shows the timeo
   const status = node.querySelector('.tn-status');
   send('agent.waiting_for_model', {});
   assert.equal(status.textContent, 'Waiting for model');
+  send('agent.model_fallback', { previous: 'busy', model: 'available', status: 429 });
+  assert.equal(node.querySelector('.tn-model').textContent, 'available');
+  assert.match(node.querySelector(':scope > .tn-events').children.at(-1).textContent, /busy .*429.*available/);
   send('tool.call', { tool: 'terminal', command: 'npm install' });
   assert.equal(status.textContent, 'Running command');
   send('tool.result', {

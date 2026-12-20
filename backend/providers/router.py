@@ -410,6 +410,7 @@ class ProviderRouter:
         on_reset: ResetCallback | None = None,
         on_usage: UsageCallback | None = None,
         on_retry: RetryCallback | None = None,
+        on_fallback: Callable[[Binding, Binding, ProviderError], Awaitable[None]] | None = None,
         temperature: float | None = None,
         max_tokens: int | None = None,
         require_capability: str | None = None,
@@ -433,11 +434,11 @@ class ProviderRouter:
 
         providers = {p.id: p for p in await self.service.list_for(meta.user_id)}
         last_error: ProviderError | None = None
+        chain = [binding for binding in chain if binding.provider_id in providers]
         for index, binding in enumerate(chain):
-            provider = providers.get(binding.provider_id)
-            if provider is None:
-                continue
-            adapter = self.service.adapter_for(provider)
+            provider = providers[binding.provider_id]
+            if index and last_error is not None and on_fallback is not None:
+                await on_fallback(chain[index - 1], binding, last_error)
             payload = messages if (not wants_vision or binding.capabilities.get("vision")) else strip_images(messages)
             request = ChatRequest(model=binding.model, messages=payload, tools=tools or [],
                                   json_schema=json_schema, json_mode=json_mode, stream=stream,
@@ -450,9 +451,9 @@ class ProviderRouter:
             # whole chat until the reset window elapsed).
             breaker = self.breakers.get(f"{binding.provider_id}:{binding.model}")
             started = time.perf_counter()
-            has_fallback = auto and any(b.provider_id in providers for b in chain[index + 1:])
+            auto_failover = auto and len(chain) > 1
             timeout = self.settings.provider_call_timeout_s
-            if has_fallback:
+            if auto_failover:
                 timeout = min(timeout, self.settings.provider_auto_failover_timeout_s)
             sent_delta = False
 
@@ -462,14 +463,14 @@ class ProviderRouter:
                     sent_delta = True
                     await on_delta(text)
 
-            async def attempt(adapter: Any = adapter, request: ChatRequest = request,
+            async def attempt(provider: Provider = provider, request: ChatRequest = request,
                               provider_id: str = binding.provider_id,
                               model_name: str = binding.model, timeout: float = timeout) -> ChatResponse:
                 try:
                     # Bound the local provider queue and the response with one deadline.
                     async with asyncio.timeout(timeout), self._semaphore(provider_id):
-                        result: ChatResponse = await adapter.chat(request, track_delta if stream and on_delta else None)
-                        return result
+                        adapter = self.service.adapter_for(provider)
+                        return await adapter.chat(request, track_delta if stream and on_delta else None)
                 except TimeoutError:
                     raise ProviderError(f"provider call exceeded {timeout:g}s on {model_name}") from None
 
@@ -481,7 +482,7 @@ class ProviderRouter:
             try:
                 response, attempts = await call_with_retries(
                     attempt, breaker=breaker,
-                    max_retries=0 if has_fallback else self.settings.provider_max_retries,
+                    max_retries=0 if auto_failover else self.settings.provider_max_retries,
                     base=self.settings.provider_backoff_base_s, cap=self.settings.provider_backoff_cap_s,
                     on_retry=retry_hook)
             except ProviderError as exc:

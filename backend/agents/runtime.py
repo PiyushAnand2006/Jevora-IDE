@@ -265,10 +265,19 @@ class AgentRuntime:
                    include_images: bool, web_search: bool) -> AgentResult:
         with correlation(run_id=rc.run_id, call_id=node.call_id):
             result = AgentResult(call_id=node.call_id, status="running", output="")
+            budget = rc.scope.budget
+            remaining = budget.max_seconds - (time.monotonic() - budget.started)
+            deadline = asyncio.timeout(min(config.budget.max_seconds, remaining))
             try:
-                await self._loop(rc, node, config, task, role, context, category, stream, history, include_images,
-                                 result, web_search)
+                async with deadline:
+                    await self._loop(rc, node, config, task, role, context, category, stream, history, include_images,
+                                     result, web_search)
                 result.status = "done"
+            except TimeoutError:
+                if not deadline.expired():
+                    raise
+                limit = "run" if remaining <= config.budget.max_seconds else "agent"
+                result.status, result.error = "failed", f"{limit} time budget exceeded"
             except BudgetExceeded as exc:
                 result.status, result.error = "failed", exc.message
             except AgentFailed as exc:
@@ -287,7 +296,6 @@ class AgentRuntime:
     async def _loop(self, rc: RunContext, node: CallNode, config: AgentConfig, task: str, role: str, context: str,
                     category: str | None, stream: bool, history: list[ChatMessage] | None, include_images: bool,
                     result: AgentResult, web_search: bool) -> None:
-        started = time.monotonic()
         try:
             sandbox_kind = (await self.app.sandboxes.status())["kind"] or "unavailable"
         except Exception:
@@ -352,6 +360,10 @@ class AgentRuntime:
             rc.recorder.emit("token.reset", {"role": role, "reason": "provider failed mid-stream; retrying"},
                              call_id=node.call_id)
 
+        async def on_fallback(previous: Binding, current: Binding, error: ProviderError) -> None:
+            rc.recorder.emit("agent.model_fallback", {"previous": previous.model, "model": current.model,
+                                                       "status": error.status}, call_id=node.call_id)
+
         async def on_usage(response: ChatResponse, binding: Binding) -> None:
             tokens = response.usage.total
             rc.scope.budget.add(tokens, response.cost_usd)
@@ -366,8 +378,6 @@ class AgentRuntime:
             rc.scope.budget.check()
             if result.tokens > config.budget.max_tokens:
                 raise BudgetExceeded(f"agent token budget exceeded ({result.tokens})")
-            if time.monotonic() - started > config.budget.max_seconds:
-                raise BudgetExceeded(f"agent time budget exceeded ({config.budget.max_seconds}s)")
             result.steps = step + 1
             convo = messages
             if text_mode:
@@ -382,7 +392,7 @@ class AgentRuntime:
                 response = await self.app.router.chat(
                     meta, convo, bindings=bindings, tools=None if text_mode else (specs or None), stream=stream,
                     on_delta=on_delta if stream else None, on_reset=on_reset, on_usage=on_usage,
-                    temperature=config.temperature,
+                    temperature=config.temperature, on_fallback=on_fallback,
                     require_capability="web_search" if web_search and step == 0 else None)
             except ProviderError as exc:
                 if not text_mode and specs and exc.status == 400:

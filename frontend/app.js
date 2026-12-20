@@ -1211,6 +1211,13 @@ document.addEventListener('DOMContentLoaded', () => {
           if (data.model) node.querySelector('.tn-model').textContent = data.model;
           break;
         }
+        case 'agent.model_fallback': {
+          const reason = data.status ? `HTTP ${data.status}` : 'request failed';
+          const node = this.nodes.get(event.call_id);
+          if (node) node.querySelector('.tn-model').textContent = data.model;
+          this.addEvent(event.call_id, `${data.previous} (${reason}) → ${data.model}`);
+          break;
+        }
         case 'agent.waiting_for_model': {
           const node = this.nodes.get(event.call_id);
           if (node) node.querySelector('.tn-status').textContent = 'Waiting for model';

@@ -82,3 +82,9 @@ async def test_pytest_available_in_image(sandbox: DockerSandbox) -> None:
     (sandbox.workspace / "test_x.py").write_text("def test_ok():\n    assert True\n", encoding="utf-8")
     result = await sandbox.exec("python -m pytest -q -p no:cacheprovider")
     assert result.ok and "1 passed" in result.stdout
+
+
+async def test_node_available_in_image(sandbox: DockerSandbox) -> None:
+    (sandbox.workspace / "day.test.cjs").write_text("require('node:test')('day', () => {})", encoding="utf-8")
+    result = await sandbox.exec("npm --version && node --test")
+    assert result.ok and "pass 1" in result.stdout

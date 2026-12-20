@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import shutil
 import sys
 from pathlib import Path
 from typing import Any
@@ -12,7 +13,9 @@ from backend.agents.config import AgentConfig
 from backend.agents.pool import CallNode
 from backend.agents.templates import template
 from backend.agents.tools.base import ToolContext
+from backend.agents.tools.terminal import detect_test_command, parse_test_output
 from backend.decision.schemas import Evidence
+from backend.sandbox.base import ExecResult
 from tests.conftest import AppHarness
 from tests.support.runctx import make_run_context
 
@@ -225,3 +228,39 @@ def test_toolcontext_is_a_dataclass() -> None:
 
 def _unused(_: Path) -> None:  # keep Path import used for type checkers
     pass
+
+
+@pytest.mark.parametrize(("framework", "output", "counts"), [
+    ("npm", "Tests  2 failed | 5 passed | 1 skipped (8)", (5, 2, 1)),
+    ("npm", "Tests:  1 failed, 2 passed, 3 total\nTests: 4 passed, 4 total", (6, 1, 0)),
+    ("npm", "# pass 5\n# fail 1\n# skipped 2", (5, 1, 2)),
+    ("cargo", "test result: ok. 3 passed; 0 failed; 2 ignored; 0 measured", (3, 0, 2)),
+])
+def test_runner_summaries(framework: str, output: str, counts: tuple[int, int, int]) -> None:
+    result = parse_test_output(framework, "test", ExecResult(command="test", exit_code=0, stdout=output))
+    assert (result.passed, result.failed, result.skipped) == counts
+
+
+@pytest.mark.skipif(not shutil.which("npm"), reason="npm is unavailable")
+async def test_node_workspace_rechecks_revised_code(harness: AppHarness) -> None:
+    ctx = await tool_ctx(harness)
+    root = ctx.workspace
+    (root / "tests").mkdir()
+    (root / "package.json").write_text('{"private":true,"workspaces":["client","server"]}')
+    for name in ("server", "client"):
+        folder = root / name
+        folder.mkdir()
+        (folder / "package.json").write_text(
+            '{"name":"' + name + '","scripts":{"test":"node --test"}}')
+        (folder / "calendar.test.cjs").write_text(
+            "const test = require('node:test');\n"
+            "test('calendar', () => require('node:assert').strictEqual(require('./day.cjs'), 1));\n")
+        (folder / "day.cjs").write_text("module.exports = 1")
+    server = root / "server/day.cjs"
+    server.write_text("module.exports = 2")
+    assert detect_test_command(root) == ("npm", "npm test --workspaces --if-present --silent")
+    broken = await invoke(harness, ctx, "run_tests")
+    assert not broken.ok and broken.data["failed"] == 1, broken.content
+    server.write_text("module.exports = 1")
+    fixed = await invoke(harness, ctx, "run_tests")
+    assert fixed.ok and fixed.data["passed"] == 2, fixed.content

@@ -134,6 +134,7 @@ async def test_all_bindings_fail_raises(harness: AppHarness, mock_llm: MockLLM) 
     mock_llm.replies(MockReply(status=500))
     with pytest.raises(ProviderError):
         await harness.ctx.router.chat(_meta(harness), [ChatMessage(role="user", content="hi")])
+    assert [request["model"] for request in mock_llm.requests] == ["mock-pro", "mock-mini"]
 
 
 async def test_circuit_breaker_opens(harness: AppHarness, mock_llm: MockLLM) -> None:

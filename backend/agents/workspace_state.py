@@ -5,6 +5,7 @@ from __future__ import annotations
 import difflib
 import hashlib
 import os
+import stat
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -28,7 +29,7 @@ def read_project_instructions(workspace: Path) -> tuple[str, str] | None:
     for name in INSTRUCTION_FILES:
         path = workspace / name
         try:
-            if path.is_file():
+            if not path.is_symlink() and path.is_file():
                 text = path.read_text(encoding="utf-8", errors="replace")[:MAX_INSTRUCTION_CHARS]
                 if text.strip():
                     return text, name
@@ -37,21 +38,31 @@ def read_project_instructions(workspace: Path) -> tuple[str, str] | None:
     return None
 
 
-def iter_files(root: Path, max_files: int = MAX_FILES) -> Iterator[tuple[str, os.stat_result]]:
+def _is_junction(path: str) -> bool:
+    if os.name != "nt":
+        return False
+    try:
+        return bool(os.lstat(path).st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT)
+    except OSError:
+        return True
+
+
+def iter_files(root: Path, max_files: int | None = MAX_FILES) -> Iterator[tuple[str, os.stat_result]]:
     count = 0
     for dirpath, dirnames, filenames in os.walk(root):
-        dirnames[:] = sorted(d for d in dirnames if d not in IGNORED_DIRS and not d.startswith(".jevora"))
+        dirnames[:] = sorted(d for d in dirnames if d not in IGNORED_DIRS and not d.startswith(".jevora")
+                            and not _is_junction(os.path.join(dirpath, d)))
         for name in sorted(filenames):
             full = Path(dirpath) / name
             try:
-                st = full.stat()
+                st = full.lstat()
             except OSError:
                 continue
-            if not full.is_file():
+            if not stat.S_ISREG(st.st_mode):
                 continue
             yield full.relative_to(root).as_posix(), st
             count += 1
-            if count >= max_files:
+            if max_files is not None and count >= max_files:
                 return
 
 
@@ -73,7 +84,8 @@ class WorkspaceSnapshot:
     def capture(cls, root: Path, with_content: bool = True) -> WorkspaceSnapshot:
         snap = cls(root=root)
         total = 0
-        for rel, st in iter_files(root):
+        # Revert must distinguish new files from existing files beyond the search limit.
+        for rel, st in iter_files(root, None):
             entry = FileEntry(size=st.st_size, mtime_ns=st.st_mtime_ns)
             if with_content and st.st_size <= MAX_TEXT_BYTES and total < MAX_TOTAL_TEXT:
                 try:
@@ -94,7 +106,7 @@ class WorkspaceSnapshot:
 
     def changes(self) -> dict[str, list[str]]:
         """Cheap (size/mtime) comparison with the current workspace."""
-        current = {rel: st for rel, st in iter_files(self.root)}
+        current = {rel: st for rel, st in iter_files(self.root, None)}
         added = sorted(set(current) - set(self.files))
         deleted = sorted(set(self.files) - set(current))
         modified = sorted(rel for rel in set(current) & set(self.files)
@@ -216,7 +228,7 @@ def restore_snapshot(snapshot: WorkspaceSnapshot) -> dict[str, list[str]]:
     Ignores the same directories snapshots ignore (.git, node_modules, …).
     """
     root = snapshot.root
-    current = {rel for rel, _ in iter_files(root)}
+    current = {rel for rel, _ in iter_files(root, None)}
     snap_rels = set(snapshot.files)
     restored: list[str] = []
     deleted: list[str] = []
@@ -294,7 +306,6 @@ def legacy_revert_manifest(
         path = guard.resolve(rel, for_write=True)
         if guard.relative(path) != rel or "\n" in rel or "\r" in rel:
             raise Conflict("a saved path no longer identifies the original workspace file")
-        previous = snapshot.files.get(rel)
         previous = snapshot.files.get(rel)
         if path.exists():
             if not path.is_file() or path.stat().st_size > remaining:

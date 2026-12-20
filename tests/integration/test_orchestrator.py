@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import shutil
 import sys
 from pathlib import Path
 from typing import Any
@@ -108,6 +109,8 @@ async def test_wrong_output_claiming_success_is_not_confirmed(harness: AppHarnes
     assert {d.choice for d in verdicts} <= {"restart_same_agent", "reassign_new_agent", "escalate"}
     assert run["status"] == "escalated" and run["escalation"]["options"] == ["accept", "retry", "reassign", "abort"]
     assert run["decisions"][-1]["choice"] == "escalate"
+    assert "All tests pass!" not in run["final_output"]
+    assert "Last test run:" in run["final_output"] and "1 failed" in run["final_output"]
     assert coder.attempts == 3  # iteration ceiling respected
     # the coder was given evidence-based feedback, not its own claim
     coder_prompts = [t for t in brain.turns if t.role == "coder" and t.step == 0]
@@ -135,6 +138,7 @@ async def test_escalation_answer_resumes_run(harness: AppHarness, mock_llm: Mock
         await asyncio.sleep(0.05)
     run = await wait_terminal(harness.client, run_id, timeout=150)
     assert run["status"] == "done" and run["decisions"][-1]["choice"] == "confirm_done"
+    assert "2 passed, 0 failed" in run["final_output"]
     assert coder.attempts == 3
     escalated = [d for d in await decisions(harness.ctx, run_id) if d.choice == "escalate" and d.acted]
     assert escalated[0].label == "restart_same_agent"  # the user's answer became labelled training data
@@ -435,3 +439,40 @@ async def test_empty_plan_and_review_are_retried_at_their_own_stages(harness: Ap
     assert len(prompts["planner"]) == len(prompts["critic"]) == 2
     assert "did not produce a plan" in prompts["planner"][1]
     assert "did not produce a review" in prompts["critic"][1]
+
+
+@pytest.mark.skipif(not shutil.which("npm"), reason="npm is unavailable")
+async def test_build_empty_workspace_suite_then_repair_code(harness: AppHarness, mock_llm: MockLLM) -> None:
+    await add_mock_provider(harness.client, mock_llm)
+    prompts: list[str] = []
+
+    def workers(turn: Turn) -> MockReply | None:
+        if turn.role == "coder" and turn.step == 0:
+            prompts.append(turn.task)
+            if len(prompts) == 1:
+                return tools_reply(
+                    call("write_file", path="package.json", content='{"private":true,"workspaces":["server"]}'),
+                    call("write_file", path="server/package.json", content='{"name":"server"}'),
+                    call("write_file", path="server/day.cjs", content="module.exports = 2"))
+            return tools_reply(call("read_file", path="server/day.cjs"))
+        if turn.role == "coder" and turn.step == 1 and len(prompts) == 2:
+            return tools_reply(call("write_file", path="server/day.cjs", content="module.exports = 1"))
+        if turn.role == "tester" and turn.step == 0:
+            return tools_reply(call("read_file", path="server/package.json"))
+        if turn.role == "tester" and turn.step == 1:
+            return tools_reply(
+                call("write_file", path="server/package.json",
+                     content='{"name":"server","scripts":{"test":"node --test"}}'),
+                call("write_file", path="server/day.test.cjs",
+                     content="require('node:test')('day', () => "
+                             "require('node:assert').strictEqual(require('./day.cjs'), 1))"))
+        return None
+
+    Brain().on(router_rule()).on(planner_rule).on(workers).on(critic_rule).install(mock_llm)
+    response = await harness.client.post("/api/runs", json={"text": "Build calendar API with tests", "mode": "build"})
+    run = await wait_terminal(harness.client, response.json()["id"], timeout=150)
+    assert run["status"] == "done", run["final_output"]
+    assert len(prompts) == 2 and "day.test.cjs" in prompts[1]
+    roles = [row.role for row in await calls(harness, run["id"]) if row.role in {"tester", "coder", "test-runner"}]
+    assert roles == ["coder", "test-runner", "tester", "test-runner", "coder", "test-runner"]
+    assert run["decisions"][-1]["choice"] == "confirm_done"

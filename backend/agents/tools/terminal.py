@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from backend.agents.tools.base import Tool, ToolContext, ToolResult, schema
-from backend.agents.workspace_state import WorkspaceSnapshot
+from backend.agents.workspace_state import WorkspaceSnapshot, iter_files
 from backend.core.errors import SandboxUnavailable
 from backend.core.proc import run_process, scrubbed_env
 from backend.decision.schemas import EvidenceFactory, ExecutionLogPayload, TestResultPayload
@@ -117,18 +117,25 @@ def detect_test_command(workspace: Path) -> tuple[str, str] | None:
     def has(*names: str) -> bool:
         return any((workspace / n).exists() for n in names)
 
-    py_tests = (has("pytest.ini", "conftest.py", "tests", "test") or any(workspace.glob("test_*.py"))
-                or any(workspace.glob("*_test.py")) or any(workspace.glob("*/test_*.py")))
-    if py_tests or (has("pyproject.toml", "setup.py") and any(workspace.rglob("test_*.py"))):
-        return "pytest", "python -m pytest -q -rA --tb=short -p no:cacheprovider"
     package = workspace / "package.json"
-    if package.exists():
+    if package.is_file():
         try:
-            scripts = json.loads(package.read_text(encoding="utf-8")).get("scripts", {})
+            manifest = json.loads(package.read_text(encoding="utf-8-sig"))
         except (ValueError, OSError):
-            scripts = {}
-        if "test" in scripts:
-            return "npm", "npm test --silent"
+            manifest = {}
+        if isinstance(manifest, dict):
+            scripts = manifest.get("scripts")
+            if isinstance(scripts, dict) and isinstance(scripts.get("test"), str) and scripts["test"].strip():
+                return "npm", "npm test --silent"
+            if manifest.get("workspaces"):
+                return "npm", "npm test --workspaces --if-present --silent"
+    if (has("pytest.ini", "conftest.py") or any(workspace.glob("test_*.py"))
+            or any(workspace.glob("*_test.py")) or any(workspace.glob("*/test_*.py"))
+            or any(workspace.glob("*/*_test.py"))
+            or (has("pyproject.toml", "setup.py", "tests", "test")
+                and any(Path(path).match("test_*.py") or path.endswith("_test.py")
+                        for path, _ in iter_files(workspace)))):
+        return "pytest", "python -m pytest -q -rA --tb=short -p no:cacheprovider"
     if has("go.mod"):
         return "go", "go test ./..."
     if has("Cargo.toml"):
@@ -160,15 +167,29 @@ def parse_test_output(framework: str, command: str, result: ExecResult) -> TestR
         payload.failures = [line.strip() for line in text.splitlines()
                             if line.startswith(("FAILED ", "ERROR "))][:50]
     elif framework == "npm":
-        match = _JEST_TESTS.search(text)
-        if match:
-            for count, label in re.findall(r"(\d+) (passed|failed|skipped)", match.group(1)):
-                setattr(payload, label if label != "skipped" else "skipped", int(count))
-        else:
-            passing = re.search(r"(\d+) passing", text)
-            failing = re.search(r"(\d+) failing", text)
-            payload.passed = int(passing.group(1)) if passing else 0
-            payload.failed = int(failing.group(1)) if failing else 0
+        # npm workspaces can report multiple suites and mix runners.
+        clean = re.sub(r"\x1b\[[0-9;]*m", "", text)
+        for line in clean.splitlines():
+            summary = line.strip()
+            if _JEST_TESTS.match(summary) or re.match(r"^Tests\s+\d+", summary):
+                for count, label in re.findall(r"(\d+)\s+(passed|failed|skipped)", summary):
+                    setattr(payload, label, getattr(payload, label) + int(count))
+            else:
+                node = re.match(r"^[#ℹ]\s+(pass|fail|skipped|cancelled)\s+(\d+)\b", summary)
+                mocha = re.match(r"^(\d+)\s+(passing|failing|pending)\b", summary)
+                if node:
+                    label, count = node.groups()
+                    field = {"pass": "passed", "fail": "failed", "skipped": "skipped", "cancelled": "errors"}[label]
+                    setattr(payload, field, getattr(payload, field) + int(count))
+                elif mocha:
+                    count, label = mocha.groups()
+                    field = {"passing": "passed", "failing": "failed", "pending": "skipped"}[label]
+                    setattr(payload, field, getattr(payload, field) + int(count))
+    elif framework == "cargo":
+        for summary in re.findall(r"^test result: (?:ok|FAILED)\. (.+)$", text, re.M):
+            for count, label in re.findall(r"(\d+) (passed|failed|ignored)", summary):
+                field = "skipped" if label == "ignored" else label
+                setattr(payload, field, getattr(payload, field) + int(count))
     elif framework == "go":
         payload.passed = len(re.findall(r"^ok\s", text, re.M)) + len(re.findall(r"--- PASS", text))
         payload.failed = len(re.findall(r"--- FAIL", text)) or len(re.findall(r"^FAIL\s", text, re.M))
@@ -190,7 +211,14 @@ class RunTests(Tool):
         command = str(args.get("command") or "").strip()
         framework = "custom"
         if command:
-            framework = "pytest" if "pytest" in command else "npm" if command.startswith("npm") else "custom"
+            if "pytest" in command:
+                framework = "pytest"
+            elif command.startswith(("npm ", "pnpm ", "yarn ", "node --test", "npx vitest", "npx jest")):
+                framework = "npm"
+            elif command.startswith("cargo test"):
+                framework = "cargo"
+            elif command.startswith("go test"):
+                framework = "go"
         else:
             detected = detect_test_command(ctx.workspace)
             if detected is None:
@@ -199,19 +227,25 @@ class RunTests(Tool):
             framework, command = detected
             if args.get("path"):
                 target = ctx.guard.relative(ctx.guard.resolve(str(args["path"])))
-                command = f"{command} {target}"
+                if not re.fullmatch(r"[\w./ @+-]+", target):
+                    return ToolResult(ok=False, content="error: unsupported characters in test path")
+                command += f' "./{target}"'
         result, failure, changed = await execute_in_sandbox(ctx, command, ".", check_risk=bool(args.get("command")))
         if failure is not None:
             return failure
         assert result is not None
         payload = parse_test_output(framework, command, result)
+        passed = result.ok and not payload.failed and not payload.errors and payload.passed > 0
+        if result.ok and not payload.collected:
+            payload.failures.append("No test results detected. Check the test command and runner output.")
         evidence = EvidenceFactory.make("test_result", "sandbox", payload, ctx.tool_call_id)
-        passed = (result.exit_code == 0 and not result.timed_out and payload.failed == 0 and payload.errors == 0)
         ctx.emit("test.result", {"framework": framework, "command": command, "passed": payload.passed,
                                  "failed": payload.failed, "errors": payload.errors, "skipped": payload.skipped,
                                  "exit_code": result.exit_code, "ok": passed, "failures": payload.failures[:10]})
         header = (f"tests {'PASSED' if passed else 'FAILED'}: {payload.passed} passed, {payload.failed} failed, "
                   f"{payload.errors} errors, {payload.skipped} skipped (exit {result.exit_code})")
+        if result.ok and not payload.collected:
+            header += "\n" + payload.failures[-1]
         return ToolResult(ok=passed, content=header + "\n" + _tail(result.stdout + result.stderr, 8000),
                           evidence=[evidence], data=payload.model_dump(), files_changed=changed)
 

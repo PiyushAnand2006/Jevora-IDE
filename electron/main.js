@@ -58,7 +58,7 @@ let quitting = false;
  * Portable builds can't self-install; they get a "get it from GitHub" button.
  * Same policy as Emberling: download automatically, install on quit. */
 function setupAutoUpdate() {
-  if (!app.isPackaged) return null;
+  if (!app.isPackaged || process.argv.includes("--smoke-test")) return null;
   const portable = Boolean(process.env.PORTABLE_EXECUTABLE_DIR);
   let updater;
   try {
@@ -71,7 +71,7 @@ function setupAutoUpdate() {
     if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send("updater:event", payload);
   };
   updater.autoDownload = !portable;
-  updater.autoInstallOnAppQuit = true;
+  updater.autoInstallOnAppQuit = !portable;
   updater.on("update-available", (info) => push({ state: portable ? "available" : "downloading", version: info.version, portable }));
   updater.on("download-progress", (p) => push({ state: "downloading", percent: Math.round(p.percent || 0), version: p.version }));
   updater.on("update-downloaded", (info) => push({ state: "ready", version: info.version }));
@@ -234,7 +234,7 @@ function bootstrap() {
       try {
         const result = await updateApi.check();
         const latest = String(result?.updateInfo?.version || "");
-        return { ok: true, current, latest, updateAvailable: Boolean(latest) && latest !== current, portable };
+        return { ok: true, current, latest, updateAvailable: Boolean(result?.isUpdateAvailable), portable };
       } catch (err) {
         return { ok: false, current, portable, error: String(err?.message || err).slice(0, 200) };
       }
@@ -272,7 +272,8 @@ function bootstrap() {
     quitting = true;
     // stop the backend child before Electron tears down the loop
     event.preventDefault();
-    backend?.stop().finally(() => app.exit(0));
+    // Resume normal quit so electron-updater receives the quit event after backend shutdown.
+    Promise.resolve(backend?.stop()).finally(() => app.quit());
   });
 }
 

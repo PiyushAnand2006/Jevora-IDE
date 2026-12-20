@@ -311,3 +311,28 @@ def test_legacy_revert_skips_opaque_files_and_refuses_truncation(tmp_path: Path)
     assert list(manifest) == ["text.txt"] and skipped == ["binary.bin"]
     with pytest.raises(Conflict, match="no complete saved diff"):
         legacy_revert_manifest(snapshot, diff, {**stats, "truncated": True})
+
+
+def test_snapshot_tracks_files_beyond_search_limit(tmp_path: Path) -> None:
+    for i in range(5001):
+        (tmp_path / f"{i:04}.py").touch()
+    last = tmp_path / "5000.py"
+    last.write_text("original")
+    snapshot = WorkspaceSnapshot.capture(tmp_path)
+    last.write_text("revised")
+    assert snapshot.changes()["modified"] == ["5000.py"]
+    revert_run_files(snapshot, run_revert_manifest(snapshot, ["5000.py"]))
+    assert last.read_text() == "original"
+
+
+def test_snapshot_ignores_linked_instructions(tmp_path: Path) -> None:
+    root = tmp_path / "project"
+    root.mkdir()
+    other = tmp_path / "other.md"
+    other.write_text("outside")
+    try:
+        (root / "AGENTS.md").symlink_to(other)
+    except OSError:
+        pytest.skip("symlinks unavailable")
+    assert read_project_instructions(root) is None
+    assert not WorkspaceSnapshot.capture(root).files

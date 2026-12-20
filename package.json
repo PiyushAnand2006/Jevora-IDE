@@ -1,7 +1,7 @@
 {
   "name": "jevora-ide",
   "productName": "Jevora IDE",
-  "version": "0.5.8",
+  "version": "0.5.9",
   "description": "Jevora IDE desktop shell — agent-native IDE backend (FastAPI) wrapped in Electron, with auto-update via GitHub releases",
   "main": "electron/main.js",
   "private": true,
@@ -81,8 +81,7 @@
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
       "shortcutName": "Jevora IDE",
-      "artifactName": "Jevora-IDE-Setup-${version}.${ext}",
-      "include": "build/installer.nsh"
+      "artifactName": "Jevora-IDE-Setup-${version}.${ext}"
     },
     "portable": {
       "artifactName": "Jevora-IDE-Portable-${version}.${ext}"
@@ -98,6 +97,9 @@
     "@xterm/xterm": "5.5.0",
     "electron-updater": "^6.8.11",
     "monaco-editor": "0.52.2"
+  },
+  "overrides": {
+    "electron-updater": { "semver": "7.8.6" }
   },
   "devDependencies": {
     "electron": "^33.2.0",

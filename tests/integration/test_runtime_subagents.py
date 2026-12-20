@@ -47,6 +47,7 @@ async def test_agent_tool_loop_writes_files(harness: AppHarness, mock_llm: MockL
         assert [request["model"] for request in mock_llm.requests] == ["mock-pro", "mock-mini", "mock-mini"]
     types = [e.type for e in harness.ctx.events.history(rc.run_id)]
     assert {"agent.started", "tool.call", "tool.result", "agent.finished"} <= set(types)
+    assert types.count("agent.model_fallback") == int(busy_model)
 
 
 async def test_acting_brain_system_prompt_is_injected(harness: AppHarness, mock_llm: MockLLM) -> None:
@@ -304,3 +305,12 @@ async def test_subagent_retries_before_returning_to_parent(
     rows = await calls_for(harness, rc.run_id)
     parent = next(row for row in rows if row.parent_call_id is None)
     assert len([row for row in rows if row.parent_call_id == parent.id]) == expected
+
+
+async def test_budget_interrupts_pending_model(harness: AppHarness, mock_llm: MockLLM) -> None:
+    await add_mock_provider(harness.client, mock_llm)
+    mock_llm.replies(MockReply(content="late", delay=4))
+    rc = await make_run_context(harness.ctx, budget=RunBudget(max_tokens=10000, max_cost_usd=5, max_seconds=1))
+    result = await harness.ctx.runtime.run_agent(rc, template("coder"), "slow model")
+    assert result.status == "failed" and result.error == "run time budget exceeded"
+    assert (await calls_for(harness, rc.run_id))[0].status == "failed"

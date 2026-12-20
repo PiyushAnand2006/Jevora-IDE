@@ -67,6 +67,8 @@ async def tester(o: Orchestrator, state: GraphState) -> dict[str, Any]:
     flags = state.get("flags", {})
     run_tests_now = flags.get("iterative_tester", True) or state.get("command") == "/test"
     if run_tests_now:
+        # A worker's earlier tests cannot verify subsequent edits or replace the independent suite.
+        evidence = [item for item in evidence if item["kind"] != "test_result"]
         repair = state.get("retry_node") == "tester" and state.get("repair_tests", False)
         if repair or (state.get("requires_tests") and detect_test_command(rc.workspace) is None
                       and state.get("command") != "/test" and not state.get("tests_written")):
@@ -91,6 +93,9 @@ async def tester(o: Orchestrator, state: GraphState) -> dict[str, Any]:
             tests = Evidence(items=result.evidence).latest("test_result")
             if not result.ok and (tests is None or tests.timed_out):
                 updates.update(stage_failure="tester", stage_call_id=call_id, stage_error=result.content[:1200])
+            elif tests is not None and tests.exit_code == 0 and not tests.collected and state.get("requires_tests"):
+                updates.update(stage_failure="tester", stage_call_id=call_id, repair_tests=True,
+                               stage_error="No test results detected. Add runnable tests or fix the test command.")
             elif tests is not None and tests.errors and tests.passed == tests.failed == 0:
                 # Collection errors can be attributed only when the reported file belongs to the tester.
                 syntax_paths = re.findall(r'File "([^"]+)", line \d+[^\n]*\n(?:E[^\n]*\n){0,5}'
