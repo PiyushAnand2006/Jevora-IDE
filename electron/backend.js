@@ -145,6 +145,7 @@ class BackendManager extends EventEmitter {
       env: {
         ...process.env,
         ...sharedEnv,
+        VAULT_PATH: process.env.VAULT_PATH ?? path.join(userDataDir, "vault"),
         FRONTEND_DIR: path.join(process.resourcesPath || "", "frontend"),
         // browser control ships with the app: bundled Chromium for playwright
         PLAYWRIGHT_BROWSERS_PATH:

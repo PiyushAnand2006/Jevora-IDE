@@ -70,12 +70,13 @@ async def terminal(websocket: WebSocket) -> None:
                 if not pty.alive() or stop.is_set():
                     break
                 continue
+            if stop.is_set():
+                return
             loop.call_soon_threadsafe(queue.put_nowait, data)
-        loop.call_soon_threadsafe(queue.put_nowait, None)
+        if not stop.is_set():
+            loop.call_soon_threadsafe(queue.put_nowait, None)
 
     reader = threading.Thread(target=pump, name="jevora-pty-reader", daemon=True)
-    reader.start()
-    await websocket.send_json({"type": "ready", "sandbox": sandbox.describe(), "cols": cols, "rows": rows})
 
     async def outbound() -> None:
         while True:
@@ -109,6 +110,8 @@ async def terminal(websocket: WebSocket) -> None:
 
     tasks = [asyncio.create_task(outbound()), asyncio.create_task(inbound())]
     try:
+        await websocket.send_json({"type": "ready", "sandbox": sandbox.describe(), "cols": cols, "rows": rows})
+        reader.start()
         await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
     except WebSocketDisconnect:
         pass
@@ -118,5 +121,7 @@ async def terminal(websocket: WebSocket) -> None:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
         await asyncio.to_thread(pty.close)
+        if reader.is_alive():
+            await asyncio.to_thread(reader.join, 1)
         with contextlib.suppress(RuntimeError, WebSocketDisconnect):
             await websocket.close()

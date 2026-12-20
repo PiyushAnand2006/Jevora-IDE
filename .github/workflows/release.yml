@@ -21,7 +21,7 @@ jobs:
       - run: docker build -t jevora-sandbox:latest -f docker/sandbox.Dockerfile docker
       - name: Verify isolated execution and agent build
         run: |
-          python -m pytest tests/unit/test_agent_shipping.py -q -k snapshot
+          python -m pytest tests/unit/test_agent_shipping.py tests/unit/test_paths_limits_config.py tests/unit/test_vault.py -q -k 'snapshot or symlink or unwritable_vault'
           python -m pytest tests/integration/test_docker_sandbox.py tests/e2e -m docker -q --timeout=420 --junitxml=docker.xml
           python -c "import xml.etree.ElementTree as ET; root=ET.parse('docker.xml'); assert len(root.findall('.//testcase')) >= 8 and not root.findall('.//skipped')"
 
@@ -94,9 +94,15 @@ jobs:
           if (!$setup.WaitForExit(120000) -or $setup.ExitCode -ne 0) { throw "Previous installation failed" }
           $app = Join-Path $installDir "Jevora IDE.exe"
           if ((Get-Item $app).VersionInfo.ProductVersion -notlike "0.5.7*") { throw "Unexpected base version" }
+          $legacy = Join-Path $installDir "resources\jevora-backend\_internal\vault\users\smoke\Jevora\Runs"
+          New-Item -ItemType Directory -Path $legacy -Force | Out-Null
+          $note = ('a' * 132) + '.md'
+          Set-Content -LiteralPath (Join-Path $legacy $note) -Value "preserve" -NoNewline
           $installer = Join-Path $PWD "release/Jevora-IDE-Setup-$version.exe"
           $setup = Start-Process -FilePath $installer -ArgumentList "/S", "--updated" -WindowStyle Hidden -PassThru
           if (!$setup.WaitForExit(120000) -or $setup.ExitCode -ne 0) { throw "Windows installation failed" }
+          $migrated = Join-Path $env:APPDATA "Jevora IDE\vault\users\smoke\Jevora\Runs\$note"
+          if ((Get-Content -LiteralPath $migrated -Raw) -ne 'preserve') { throw "Vault migration failed" }
           $process = Start-Process -FilePath $app -ArgumentList "--smoke-test", ('--user-data-dir="' + $profile + '"') -WindowStyle Hidden -PassThru
           if (!$process.WaitForExit(165000)) { throw "Packaged app smoke test timed out" }
           $report = Get-Content (Join-Path $profile "smoke-report.json") -Raw | ConvertFrom-Json
