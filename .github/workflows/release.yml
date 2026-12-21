@@ -90,11 +90,19 @@ jobs:
           python packaging/check_update.py release $version
           if ($LASTEXITCODE -ne 0) { throw "Update metadata mismatch" }
           $old = Join-Path $env:RUNNER_TEMP "Jevora-IDE-Setup-0.5.7.exe"
-          $setup = Start-Process -FilePath $old -ArgumentList "/S", "/D=$installDir" -WindowStyle Hidden -PassThru
-          $null = $setup.Handle
-          if (!$setup.WaitForExit(120000)) { throw "Previous installation timed out" }
-          Write-Output "Previous installer exit code $($setup.ExitCode)"
-          if ($null -eq $setup.ExitCode -or $setup.ExitCode -ne 0) { throw "Previous installation failed with exit code $($setup.ExitCode)" }
+          for ($attempt = 1; $attempt -le 3; $attempt++) {
+            $installDir = Join-Path $env:RUNNER_TEMP "jevora-install-$attempt"
+            $setup = Start-Process -FilePath $old -ArgumentList "/S", "/D=$installDir" -WindowStyle Hidden -PassThru
+            $null = $setup.Handle
+            if (!$setup.WaitForExit(120000)) { throw "Previous installation timed out" }
+            Write-Output "Previous installer attempt $attempt exit code $($setup.ExitCode)"
+            if ($setup.ExitCode -eq 0) { break }
+            # The legacy NSIS executable can crash during startup on hosted runners.
+            if ($setup.ExitCode -ne -1073741819 -or $attempt -eq 3) {
+              throw "Previous installation failed with exit code $($setup.ExitCode)"
+            }
+            Start-Sleep -Seconds 3
+          }
           $app = Join-Path $installDir "Jevora IDE.exe"
           if ((Get-Item $app).VersionInfo.ProductVersion -notlike "0.5.7*") { throw "Unexpected base version" }
           $legacy = Join-Path $installDir "resources\jevora-backend\_internal\vault\users\smoke\Jevora\Runs"
