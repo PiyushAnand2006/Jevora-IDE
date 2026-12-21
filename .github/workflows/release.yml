@@ -100,7 +100,8 @@ jobs:
           Set-Content -LiteralPath (Join-Path $legacy $note) -Value "preserve" -NoNewline
           $installer = Join-Path $PWD "release/Jevora-IDE-Setup-$version.exe"
           $setup = Start-Process -FilePath $installer -ArgumentList "/S", "--updated" -WindowStyle Hidden -PassThru
-          if (!$setup.WaitForExit(120000) -or $setup.ExitCode -ne 0) { throw "Windows installation failed" }
+          if (!$setup.WaitForExit(120000)) { throw "Windows installation timed out" }
+          if ($setup.ExitCode -ne 0) { throw "Windows installation failed with exit code $($setup.ExitCode)" }
           $migrated = Join-Path $env:APPDATA "Jevora IDE\vault\users\smoke\Jevora\Runs\$note"
           if ((Get-Content -LiteralPath $migrated -Raw) -ne 'preserve') { throw "Vault migration failed" }
           $process = Start-Process -FilePath $app -ArgumentList "--smoke-test", ('--user-data-dir="' + $profile + '"') -WindowStyle Hidden -PassThru
