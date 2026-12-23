@@ -14,8 +14,9 @@ import pytest
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from backend.core.events import EventBus
+from backend.core.ids import utcnow
 from backend.db.base import Base
-from backend.db.models import Run, User, Workspace
+from backend.db.models import EscalationRequest, Run, User, Workspace
 from backend.orchestrator.executor import RunExecutor
 
 
@@ -36,6 +37,22 @@ def db(tmp_path: Path, request):
             await session.commit()
         return sessions, engine
     return asyncio.run(make())
+
+
+@pytest.mark.asyncio
+async def test_recover_queued_decision(db) -> None:
+    sessions, engine = db
+    async with sessions() as session:
+        run = await session.get(Run, "r1")
+        run.started_at = utcnow()
+        run.status = "queued"
+        session.add(EscalationRequest(run_id="r1", question="Continue?", status="resolved",
+                                      resolved_choice="abort"))
+        await session.commit()
+    executor = RunExecutor(sessions, EventBus(), max_concurrent=1, workspace_root=Path("a"))
+    await executor.recover()
+    assert dict(executor._pending["u1"])["r1"]["choice"] == "abort"
+    await engine.dispose()
 
 
 def test_same_workspace_serializes_different_workspace_parallel(db) -> None:

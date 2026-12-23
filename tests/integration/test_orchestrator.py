@@ -157,9 +157,9 @@ async def test_escalation_accept_and_abort(harness: AppHarness, mock_llm: MockLL
     run_b = (await harness.client.post("/api/runs", json={"text": "task b", "mode": "build"})).json()["id"]
     for run_id in (run_a, run_b):
         assert (await wait_terminal(harness.client, run_id, timeout=90))["status"] == "escalated"
-    await harness.client.post(f"/api/runs/{run_a}/escalation", json={"choice": "accept"})
-    await harness.client.post(f"/api/runs/{run_b}/escalation", json={"choice": "abort"})
-    await asyncio.sleep(0.2)
+    for run_id, choice in ((run_a, "accept"), (run_b, "abort")):
+        response = await harness.client.post(f"/api/runs/{run_id}/escalation", json={"choice": choice})
+        assert response.json()["status"] != "escalated"
     a = await wait_terminal(harness.client, run_a, timeout=30)
     b = await wait_terminal(harness.client, run_b, timeout=30)
     assert a["status"] == "done" and "accepted by the user" in a["final_output"]

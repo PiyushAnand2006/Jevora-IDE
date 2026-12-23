@@ -282,7 +282,7 @@ class RunService:
     async def answer_escalation(self, user_id: str, run_id: str, *, choice: str, message: str | None = None,
                                 escalation_id: str | None = None) -> dict[str, Any]:
         async with self.sessions() as session:
-            await self._get_owned(session, user_id, run_id)
+            run = await self._get_owned(session, user_id, run_id)
             stmt = select(EscalationRequest).where(EscalationRequest.run_id == run_id,
                                                    EscalationRequest.status == "open")
             if escalation_id:
@@ -305,13 +305,18 @@ class RunService:
                     decision.labelled_at = utcnow()
             esc_kind = esc.kind
             esc_id = esc.id
+            paused = run.status == "escalated"
+            if paused:
+                run.status = "queued"
+                run.finished_at = None
+                run.final_output = ""
             await session.commit()
         self.events.publish("escalation.resolved", user_id=user_id, run_id=run_id,
                             data={"id": esc_id, "choice": choice, "message": message})
         payload = {"escalation_id": esc_id, "kind": esc_kind, "choice": choice, "message": message or ""}
         if self.approvals.resolve(esc_id, payload):
             pass  # a live in-run approval wait (awaiting_user) consumed the answer
-        elif not self.executor.is_active(run_id):
+        elif paused or not self.executor.is_active(run_id):
             # Paused run (escalated, or awaiting_user across a restart): resume from its checkpoint.
             self.executor.submit(run_id, user_id, resume=payload)
         return await self.get_public(user_id, run_id)

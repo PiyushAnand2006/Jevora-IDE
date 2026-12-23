@@ -17,7 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from backend.core.events import TERMINAL_STATUSES, EventBus
 from backend.core.logging import correlation, get_logger
 from backend.core.metrics import Metrics
-from backend.db.models import Run, Workspace
+from backend.db.models import EscalationRequest, Run, Workspace
 from backend.orchestrator.recorder import RunRecorder
 
 log = get_logger(__name__)
@@ -112,7 +112,18 @@ class RunExecutor:
             if stamp is not None and stamp < stale_before:
                 expired.append((run_id, user_id))
                 continue
-            self.submit(run_id, user_id, resume=None if status == "queued" else "restart")
+            resume: Any = None if status == "queued" else "restart"
+            if status == "queued" and started_at is not None:
+                # A previously started run can be queued behind another workspace owner.
+                async with self.sessions() as session:
+                    answer = await session.scalar(select(EscalationRequest).where(
+                        EscalationRequest.run_id == run_id, EscalationRequest.kind == "decision",
+                    ).order_by(EscalationRequest.created_at.desc()).limit(1))
+                resume = "restart"
+                if answer and answer.status == "resolved":
+                    resume = {"escalation_id": answer.id, "kind": answer.kind,
+                              "choice": answer.resolved_choice, "message": answer.resolved_message or ""}
+            self.submit(run_id, user_id, resume=resume)
             resumed.append(run_id)
         for run_id, user_id in expired:
             recorder = RunRecorder(self.sessions, self.events, run_id, user_id, self.metrics)
@@ -130,7 +141,10 @@ class RunExecutor:
 
     # ------------------------------------------------------------------ submit / cancel
     def submit(self, run_id: str, user_id: str, resume: Any = None) -> None:
-        if run_id in self._tasks or any(run_id == r for q in self._pending.values() for r, _ in q):
+        # A decision may arrive before the interrupted task releases its workspace.
+        if run_id in self._tasks and not isinstance(resume, dict):
+            return
+        if any(run_id == r for q in self._pending.values() for r, _ in q):
             return
         queue = self._pending.setdefault(user_id, deque())
         queue.append((run_id, resume))
