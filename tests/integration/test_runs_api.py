@@ -115,8 +115,12 @@ async def test_concurrent_runs_are_bounded_and_fair(tmp_path: Path) -> None:
     ctx = app.state.ctx
     runner = install(ctx, FakeRunner(delay=0.15))
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t") as client:
-        ids = [(await client.post("/api/runs", json={"text": f"r{i}", "mode": "chat"})).json()["id"]
-               for i in range(6)]
+        # More independent projects than slots exercises the global limit without the workspace lock.
+        projects = [(await client.post("/api/projects", json={"name": f"Project {i}"})).json()["id"]
+                    for i in range(3)]
+        ids = [(await client.post("/api/runs", json={
+            "text": f"r{i}", "mode": "chat", "project_id": projects[i % 3],
+        })).json()["id"] for i in range(6)]
         await asyncio.gather(*(wait_terminal(client, r) for r in ids))
     assert runner.max_concurrent == 2
     await lifespan.__aexit__(None, None, None)
