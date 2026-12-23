@@ -24,7 +24,7 @@ from backend.core.logging import get_logger
 from backend.db.models import PluginState
 
 if TYPE_CHECKING:
-    from backend.agents.tools.base import Tool
+    from backend.agents.tools.base import Tool, ToolContext
     from backend.app_context import AppContext
 
 log = get_logger(__name__)
@@ -67,7 +67,10 @@ class PluginAPI:
         self._plugin_id = plugin_id
 
     def add_tool(self, tool: Tool) -> None:
-        self._registry.app.tools.register(tool)
+        if (tool.name in self._registry.app.tools.names() or tool.name in self._registry.tools
+                or tool.name.startswith("mcp__")):
+            raise ValueError(f"Tool name already registered or reserved: {tool.name}")
+        self._registry.tools[tool.name] = (self._plugin_id, tool)
         self._registry.infos[self._plugin_id].tools.append(tool.name)
 
     def add_hook(self, point: str, fn: Hook) -> None:
@@ -86,6 +89,13 @@ class PluginRegistry:
         self.app = app
         self.infos: dict[str, PluginInfo] = {p.id: PluginInfo(**p.__dict__) for p in BUILTINS}
         self.hooks: dict[str, list[tuple[str, Hook]]] = {}
+        self.tools: dict[str, tuple[str, Tool]] = {}
+
+    async def agent_tools(self, ctx: ToolContext) -> list[Tool]:
+        if not self.tools:
+            return []
+        enabled = await self.states(ctx.user_id)
+        return [tool for plugin_id, tool in self.tools.values() if enabled.get(plugin_id)]
 
     # ------------------------------------------------------------------ discovery
     def load_third_party(self, plugins_dir: Path | None) -> None:
@@ -141,7 +151,7 @@ class PluginRegistry:
         async with self.app.sessions() as session:
             rows = {r.plugin_id: r.enabled for r in await session.scalars(
                 select(PluginState).where(PluginState.user_id == user_id))}
-        return {pid: rows.get(pid, info.default_enabled) for pid, info in self.infos.items()}
+        return {pid: not info.error and rows.get(pid, info.default_enabled) for pid, info in self.infos.items()}
 
     async def flags(self, user_id: str) -> dict[str, bool]:
         return await self.states(user_id)

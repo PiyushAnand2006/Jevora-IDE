@@ -1,4 +1,4 @@
-"""Browser-control driver implementations for Jevora IDE.
+"""Browser-control driver implementations for Jevora.
 
 This module implements the browser-control / remote-control capabilities observed in
 Antigravity.exe and integrates them with the existing screen_control layer. Three

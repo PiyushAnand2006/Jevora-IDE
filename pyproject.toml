@@ -1,7 +1,7 @@
 [project]
 name = "jevora-ide"
-version = "0.5.10"
-description = "Jevora IDE (IDE Coder) — agent-native, local-first IDE backend"
+version = "0.5.11"
+description = "Jevora (IDE Coder) — agent-native, local-first IDE backend"
 readme = "README.md"
 requires-python = ">=3.11"
 license = { text = "Proprietary" }

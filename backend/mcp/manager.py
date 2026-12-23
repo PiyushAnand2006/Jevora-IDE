@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import hashlib
 import json
 import re
 import time
@@ -55,7 +56,7 @@ class MCPConnection:
         self._ready = asyncio.Event()
         self._task: asyncio.Task[None] | None = None
 
-    def _transport_cm(self) -> Any:
+    async def _transport_cm(self, stack: contextlib.AsyncExitStack) -> Any:
         if self.transport == "stdio":
             from mcp.client.stdio import StdioServerParameters, stdio_client
 
@@ -68,21 +69,40 @@ class MCPConnection:
         import httpx2
         from mcp.client.streamable_http import streamable_http_client
 
-        client = httpx2.AsyncClient(headers=self.headers or None, timeout=self.timeout)
+        client = await stack.enter_async_context(httpx2.AsyncClient(headers=self.headers or None, timeout=self.timeout))
         return streamable_http_client(self.url or "", http_client=client)
+
+    @staticmethod
+    async def _list_tools(session: Any) -> list[dict[str, Any]]:
+        from mcp.types import PaginatedRequestParams
+
+        tools = []
+        seen = set()
+        params = None
+        for _ in range(100):
+            page = await session.list_tools(params=params)
+            tools.extend({"name": t.name, "description": t.description or "",
+                          "input_schema": t.input_schema or {"type": "object", "properties": {}}}
+                         for t in page.tools)
+            cursor = page.next_cursor
+            if cursor is None:
+                return tools
+            if cursor in seen:
+                raise ValueError("MCP server repeated its tools cursor")
+            seen.add(cursor)
+            params = PaginatedRequestParams(cursor=cursor)
+        raise ValueError("MCP tool list exceeded 100 pages")
 
     async def _run(self) -> None:
         from mcp.client.session import ClientSession
 
         try:
-            async with self._transport_cm() as streams:
+            async with contextlib.AsyncExitStack() as stack:
+                streams = await stack.enter_async_context(await self._transport_cm(stack))
                 read, write = streams[0], streams[1]
                 async with ClientSession(read, write, read_timeout_seconds=self.timeout) as session:
                     await session.initialize()
-                    listed = await session.list_tools()
-                    self.tools = [{"name": t.name, "description": t.description or "",
-                                   "input_schema": t.input_schema or {"type": "object", "properties": {}}}
-                                  for t in listed.tools]
+                    self.tools = await self._list_tools(session)
                     self.status, self.error, self.connected_at = "connected", None, time.time()
                     self._ready.set()
                     while True:
@@ -94,6 +114,10 @@ class MCPConnection:
                             result = await asyncio.wait_for(fn(session), timeout=self.timeout)
                             if not future.done():
                                 future.set_result(result)
+                        except asyncio.CancelledError:
+                            if not future.done():
+                                future.set_exception(AppError("MCP connection closed"))
+                            raise
                         except Exception as exc:
                             if not future.done():
                                 future.set_exception(exc)
@@ -114,6 +138,9 @@ class MCPConnection:
             await asyncio.wait_for(self._ready.wait(), timeout=self.timeout + 5)
         except TimeoutError:
             self.error = "timed out while connecting"
+            self._task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await self._task
             self.status = "error"
 
     async def request(self, fn: Callable[[Any], Awaitable[Any]]) -> Any:
@@ -127,14 +154,10 @@ class MCPConnection:
     async def close(self) -> None:
         if self._task is None:
             return
-        await self._queue.put(None)
-        try:
-            await asyncio.wait_for(self._task, timeout=10)
-        except (TimeoutError, Exception):
-            self._task.cancel()
-            with contextlib.suppress(BaseException):
-                await self._task
         self.status = "disconnected"
+        self._task.cancel()
+        await asyncio.gather(self._task, return_exceptions=True)
+        self._task = None
 
 
 def render_result(result: Any) -> tuple[bool, str]:
@@ -158,6 +181,7 @@ class MCPManager:
         self.app = app
         self._connections: dict[str, MCPConnection] = {}
         self._lock = asyncio.Lock()
+        self._startup: asyncio.Task[None] | None = None
 
     # ------------------------------------------------------------------ persistence
     def _decrypt_json(self, token: str | None) -> dict[str, str]:
@@ -175,7 +199,8 @@ class MCPManager:
                 "has_env": bool(row.encrypted_env), "has_headers": bool(row.encrypted_headers),
                 "status": conn.status if conn else ("disabled" if not row.enabled else row.last_status),
                 "error": conn.error if conn else row.last_error,
-                "tools": [t["name"] for t in conn.tools] if conn else [], "created_at": iso(row.created_at)}
+                "tools": [t["name"] for t in conn.tools] if conn and conn.status == "connected" else [],
+                "created_at": iso(row.created_at)}
 
     async def _row(self, user_id: str, server_id: str) -> MCPServer:
         async with self.app.sessions() as session:
@@ -243,9 +268,15 @@ class MCPManager:
                 await session.commit()
 
     # ------------------------------------------------------------------ connections
-    async def connect(self, row: MCPServer) -> MCPConnection:
+    async def connect(self, row: MCPServer, *, restoring: bool = False) -> MCPConnection:
         async with self._lock:
-            await self.disconnect(row.id, lock=False)
+            if restoring:
+                row = await self._row(row.user_id, row.id)
+                if not row.enabled:
+                    raise AppError("MCP server disabled")
+                if row.id in self._connections:
+                    return self._connections[row.id]
+            await self.disconnect(row.id)
             conn = MCPConnection(row, self._decrypt_json(row.encrypted_env), self._decrypt_json(row.encrypted_headers))
             self._connections[row.id] = conn
             await conn.start()
@@ -257,7 +288,7 @@ class MCPManager:
                 await session.commit()
         return conn
 
-    async def disconnect(self, server_id: str, lock: bool = True) -> None:
+    async def disconnect(self, server_id: str) -> None:
         conn = self._connections.pop(server_id, None)
         if conn is not None:
             await conn.close()
@@ -287,6 +318,8 @@ class MCPManager:
 
     async def tools(self, user_id: str, server_id: str) -> list[dict[str, Any]]:
         conn = await self.connection(user_id, server_id)
+        if conn.status != "connected":
+            raise AppError("MCP server unavailable", code="mcp_unavailable", status_code=503)
         return conn.tools
 
     async def call(self, user_id: str, server_id: str, tool: str, arguments: dict[str, Any]) -> dict[str, Any]:
@@ -297,16 +330,23 @@ class MCPManager:
         ok, text = render_result(result)
         return {"ok": ok, "content": text, "structured": getattr(result, "structured_content", None)}
 
-    async def start_enabled(self) -> None:
+    def start_enabled(self) -> None:
+        self._startup = asyncio.create_task(self._restore(), name="mcp-restore")
+
+    async def _restore(self) -> None:
         async with self.app.sessions() as session:
             rows = list(await session.scalars(select(MCPServer).where(MCPServer.enabled)))
         for row in rows:
             try:
-                await self.connect(row)
+                if row.id not in self._connections:
+                    await self.connect(row, restoring=True)
             except Exception:
                 log.exception("could not connect MCP server %s", row.name)
 
     async def shutdown(self) -> None:
+        if self._startup:
+            self._startup.cancel()
+            await asyncio.gather(self._startup, return_exceptions=True)
         for server_id in list(self._connections):
             await self.disconnect(server_id)
 
@@ -326,6 +366,8 @@ class MCPManager:
                 continue
             for spec in conn.tools:
                 tools.append(MCPTool(self, row.id, row.name, spec))
+        if len({tool.name for tool in tools}) != len(tools):
+            raise Conflict("Duplicate MCP tool identifier", code="duplicate_mcp_tool")
         return tools
 
 
@@ -336,7 +378,13 @@ class MCPTool(Tool):
         self.manager = manager
         self.server_id = server_id
         self.remote_name = spec["name"]
-        self.name = f"mcp__{_slug(server_name)}__{_slug(spec['name'])}"[:64]
+        name = f"mcp__{_slug(server_name)}__{_slug(self.remote_name)}"
+        # Keep existing simple identifiers. Reserve double separators inside components for a digest.
+        if (len(name) > 64 or name != f"mcp__{server_name}__{self.remote_name}"
+                or "__" in server_name or "__" in self.remote_name):
+            tag = hashlib.blake2s(json.dumps([server_id, self.remote_name]).encode(), digest_size=8).hexdigest()
+            name = f"{name[:46]}__{tag}"
+        self.name = name
         self.description = f"[MCP {server_name}] {spec.get('description', '')}"[:1000]
         self.parameters = spec.get("input_schema") or {"type": "object", "properties": {}}
 

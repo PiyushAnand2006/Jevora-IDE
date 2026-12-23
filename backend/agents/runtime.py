@@ -25,7 +25,7 @@ from backend.agents.context import estimate_tokens, project_history
 from backend.agents.memory import MemoryService
 from backend.agents.pool import CallNode, RunScope, task_key
 from backend.agents.repo_map import build_repo_map
-from backend.agents.skills import discover_skills
+from backend.agents.skills import SkillCache, installed_skills
 from backend.agents.templates import BUILTIN_TEMPLATES, template
 from backend.agents.tools.base import Tool, ToolContext, ToolRegistry, ToolResult, schema
 from backend.agents.workspace_state import WorkspaceSnapshot, read_project_instructions, unified_diff
@@ -63,6 +63,7 @@ class RunContext:
     workspace_id: str | None = None
     model_override: str | None = None
     snapshot: WorkspaceSnapshot | None = None
+    skill_cache: SkillCache = field(default_factory=dict, init=False)
     flags: dict[str, bool] = field(default_factory=dict)
     image_parts: list[ContentPart] = field(default_factory=list)
     route_fn: Callable[[str, str], Awaitable[str]] | None = None
@@ -209,13 +210,15 @@ class AgentRuntime:
                 parts.append("Repository map (structure and key symbols — use list_dir/read_file for details):\n"
                              + repo_map)
         try:
-            skills = await asyncio.to_thread(discover_skills, rc.workspace,
-                                             self.app.settings.data_dir / "skills")
+            skills = (await asyncio.to_thread(installed_skills, rc.workspace, self.app.settings, rc.skill_cache)
+                      if config.has("skills.use") else [])
         except Exception:
             log.exception("could not discover skills")
             skills = []
-        if skills and config.has("skills.use"):
-            parts.append("Installed skills — call use_skill to load one before doing the task it covers:\n"
+        if skills:
+            skills.sort(key=lambda s: (s.name not in task.lower(), s.source == "global"))
+            parts.append(f"{len(skills)} installed skills. Search the full catalog with list_skills. "
+                         "Call use_skill for a relevant match before working. Selected skills:\n"
                          + "\n".join(f"- {s.name}: {s.description} ({s.source})" for s in skills[:12]))
         if config.memory_scope == "agent":
             notes = await self.memory.agent_notes(rc.user_id, config.name)

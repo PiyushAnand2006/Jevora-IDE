@@ -1,4 +1,4 @@
-// Jevora IDE — Electron main process.
+// Jevora — Electron main process.
 // Structure mirrors Emberling: single-instance lock, preload bridge with
 // contextIsolation, tray, auto-update through electron-updater ↔ GitHub
 // releases — plus the one thing EmberLink doesn't have: a managed Python
@@ -15,6 +15,10 @@ const { BackendManager, isDev } = require("./backend");
 // caused silent aborts on this machine). Packaged builds keep the default.
 if (isDev()) {
   app.setPath("userData", path.join(__dirname, "..", ".jevora-data", "electron"));
+} else {
+  // Existing installs and the pre-0.5.9 vault rescue use this profile.
+  const previousProfile = path.join(app.getPath("appData"), "Jevora IDE");
+  if (fs.existsSync(previousProfile)) app.setPath("userData", previousProfile);
 }
 
 // Windows groups and pins the taskbar button by AppUserModelID; it must match
@@ -103,7 +107,7 @@ function createMainWindow(url) {
     height: 800,
     minWidth: 940,
     minHeight: 600,
-    backgroundColor: "#0f1115",
+    backgroundColor: "#202020",
     show: false,
     icon: appIcon() ?? undefined,
     webPreferences: {
@@ -165,15 +169,15 @@ function createTray() {
   tray = new Tray(icon);
   const rebuild = () => {
     const template = [
-      { label: `Jevora IDE ${app.getVersion()} — backend ${backend?.state ?? "stopped"}`, enabled: false },
+      { label: `Jevora ${app.getVersion()} — backend ${backend?.state ?? "stopped"}`, enabled: false },
       { type: "separator" },
-      { label: "Open Jevora IDE", click: () => focusMain() },
+      { label: "Open Jevora", click: () => focusMain() },
       { label: "Check for updates", click: () => updateApi?.check?.().catch(() => {}) },
       { type: "separator" },
-      { label: "Quit Jevora IDE", click: () => app.quit() },
+      { label: "Quit Jevora", click: () => app.quit() },
     ];
     tray.setContextMenu(Menu.buildFromTemplate(template));
-    tray.setToolTip("Jevora IDE");
+    tray.setToolTip("Jevora");
   };
   tray.on("click", () => focusMain());
   rebuild();
@@ -202,7 +206,7 @@ function bootstrap() {
     backend = new BackendManager({ userDataDir: app.getPath("userData") });
     backend.on("status", (status) => {
       pushBackendStatus(status);
-      if (tray) tray.setToolTip(`Jevora IDE — backend ${status.state}${status.port ? " :" + status.port : ""}`);
+      if (tray) tray.setToolTip(`Jevora — backend ${status.state}${status.port ? " :" + status.port : ""}`);
     });
 
     // the window loads once the backend is healthy; a splash-free wait is
@@ -216,7 +220,7 @@ function bootstrap() {
     }
     if (!url) {
       const message = startError || (backend.logs || "").slice(-1500) || "unknown error";
-      dialog.showErrorBox("Jevora IDE — backend failed to start", message);
+      dialog.showErrorBox("Jevora — backend failed to start", message);
       app.quit();
       return;
     }
@@ -251,6 +255,20 @@ function bootstrap() {
       });
       if (result.canceled || !result.filePaths.length) return null;
       return result.filePaths[0];
+    });
+    // Only the native picker can supply a new path. The renderer cannot write arbitrary paths.
+    ipcMain.handle("skills:folder", async (_event, reset) => {
+      if (reset === true) {
+        await fs.promises.rm(backend.skillsFolderFile, { force: true });
+        return true;
+      }
+      const result = await dialog.showOpenDialog(mainWindow, {
+        title: "Choose the folder containing your skill directories",
+        properties: ["openDirectory"],
+      });
+      if (result.canceled || !result.filePaths.length) return false;
+      await fs.promises.writeFile(backend.skillsFolderFile, result.filePaths[0], "utf8");
+      return true;
     });
     // Reveal a folder (e.g. the Obsidian vault) in the OS file manager.
     ipcMain.handle("shell:openPath", async (_event, target) => {

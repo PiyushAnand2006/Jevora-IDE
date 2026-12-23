@@ -83,13 +83,13 @@ jobs:
           $installDir = Join-Path $env:RUNNER_TEMP "jevora-install"
           $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
           if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -ne "v$version") { throw "Tag mismatch" }
-          gh release download v0.5.7 --pattern 'Jevora-IDE-Setup-0.5.7.exe' --pattern 'latest.yml' --dir $env:RUNNER_TEMP
+          gh release download v0.5.10 --pattern 'Jevora-IDE-Setup-0.5.10.exe' --pattern 'latest.yml' --dir $env:RUNNER_TEMP
           if ($LASTEXITCODE -ne 0) { throw "Previous release unavailable" }
-          python packaging/check_update.py $env:RUNNER_TEMP 0.5.7
+          python packaging/check_update.py $env:RUNNER_TEMP 0.5.10 --legacy
           if ($LASTEXITCODE -ne 0) { throw "Previous installer checksum mismatch" }
           python packaging/check_update.py release $version
           if ($LASTEXITCODE -ne 0) { throw "Update metadata mismatch" }
-          $old = Join-Path $env:RUNNER_TEMP "Jevora-IDE-Setup-0.5.7.exe"
+          $old = Join-Path $env:RUNNER_TEMP "Jevora-IDE-Setup-0.5.10.exe"
           for ($attempt = 1; $attempt -le 3; $attempt++) {
             $installDir = Join-Path $env:RUNNER_TEMP "jevora-install-$attempt"
             $setup = Start-Process -FilePath $old -ArgumentList "/S", "/D=$installDir" -WindowStyle Hidden -PassThru
@@ -104,19 +104,26 @@ jobs:
             Start-Sleep -Seconds 3
           }
           $app = Join-Path $installDir "Jevora IDE.exe"
-          if ((Get-Item $app).VersionInfo.ProductVersion -notlike "0.5.7*") { throw "Unexpected base version" }
+          if ((Get-Item $app).VersionInfo.ProductVersion -notlike "0.5.10*") { throw "Unexpected base version" }
           $legacy = Join-Path $installDir "resources\jevora-backend\_internal\vault\users\smoke\Jevora\Runs"
           New-Item -ItemType Directory -Path $legacy -Force | Out-Null
           $note = ('a' * 132) + '.md'
           Set-Content -LiteralPath (Join-Path $legacy $note) -Value "preserve" -NoNewline
-          $installer = Join-Path $PWD "release/Jevora-IDE-Setup-$version.exe"
+          $installer = Join-Path $PWD "release/Jevora-Setup-$version.exe"
           $setup = Start-Process -FilePath $installer -ArgumentList "/S", "--updated" -WindowStyle Hidden -PassThru
           $null = $setup.Handle
           if (!$setup.WaitForExit(120000)) { throw "Windows installation timed out" }
           if ($setup.ExitCode -ne 0) { throw "Windows installation failed with exit code $($setup.ExitCode)" }
           $migrated = Join-Path $env:APPDATA "Jevora IDE\vault\users\smoke\Jevora\Runs\$note"
           if ((Get-Content -LiteralPath $migrated -Raw) -ne 'preserve') { throw "Vault migration failed" }
+          $app = Join-Path $installDir "Jevora.exe"
+          if ((Get-Item $app).VersionInfo.ProductName -ne 'Jevora') { throw "Unexpected product name" }
+          $feed = Get-Content (Join-Path $installDir "resources/app-update.yml") -Raw
+          foreach ($line in "provider: github", "owner: PiyushAnand2006", "repo: Jevora-IDE") {
+            if ($line -cnotin ($feed -split "\r?\n")) { throw "Incorrect updater setting $line" }
+          }
           $process = Start-Process -FilePath $app -ArgumentList "--smoke-test", ('--user-data-dir="' + $profile + '"') -WindowStyle Hidden -PassThru
+          $null = $process.Handle
           if (!$process.WaitForExit(165000)) { throw "Packaged app smoke test timed out" }
           $report = Get-Content (Join-Path $profile "smoke-report.json") -Raw | ConvertFrom-Json
           if ($report.version -ne $version -or $process.ExitCode -ne 0 -or $report.state -ne 'ready' -or !$report.packaged -or !$report.rendererReady) {
@@ -130,9 +137,9 @@ jobs:
         run: |
           $tag = $env:GITHUB_REF_NAME
           $assets = @(
-            "release/Jevora-IDE-Setup-$($tag.TrimStart('v')).exe",
-            "release/Jevora-IDE-Portable-$($tag.TrimStart('v')).exe",
-            "release/Jevora-IDE-Setup-$($tag.TrimStart('v')).exe.blockmap",
+            "release/Jevora-Setup-$($tag.TrimStart('v')).exe",
+            "release/Jevora-Portable-$($tag.TrimStart('v')).exe",
+            "release/Jevora-Setup-$($tag.TrimStart('v')).exe.blockmap",
             "release/latest.yml"
           )
           # idempotent: re-running the workflow uploads to the existing release
@@ -141,8 +148,8 @@ jobs:
           } else {
             $notes = "docs/RELEASE-NOTES-$tag.md"
             if (Test-Path -LiteralPath $notes) {
-              gh release create $tag @assets --title "Jevora IDE $tag" --notes-file $notes
+              gh release create $tag @assets --title "Jevora $tag" --notes-file $notes
             } else {
-              gh release create $tag @assets --title "Jevora IDE $tag" --generate-notes
+              gh release create $tag @assets --title "Jevora $tag" --generate-notes
             }
           }

@@ -1,5 +1,5 @@
 /**
- * Jevora IDE — workspace editor: a tabbed Monaco editor over the chat stage
+ * Jevora — workspace editor: a tabbed Monaco editor over the chat stage
  * (Antigravity-style). Files open here from run chips, the file drawer, and
  * the file tree; Ctrl+S saves through the workspace API; a textarea fallback
  * covers missing editor assets.
@@ -225,6 +225,9 @@
   /* ---------------- visibility + external hooks ---------------- */
   function showWorkspace(ws = window.jevoraWorkspaceId?.() ?? null) {
     workspace.hidden = false;
+    toggleBtn.classList.add("active");
+    toggleBtn.setAttribute("aria-pressed", "true");
+    toggleBtn.title = "Return to conversation";
     workspace.closest(".agent-output-panel")?.classList.add("editor-mode");
     if (state.treeWorkspace !== ws) renderTree(ws);
   }
@@ -233,6 +236,9 @@
     if (workspace.hidden) showWorkspace();
     else {
       workspace.hidden = true;
+      toggleBtn.classList.remove("active");
+      toggleBtn.setAttribute("aria-pressed", "false");
+      toggleBtn.title = "Open editor";
       workspace.closest(".agent-output-panel")?.classList.remove("editor-mode");
     }
   }

@@ -49,8 +49,9 @@ async def test_build_mode_happy_path_two_tiers(
     last = run["decisions"][-1]
     assert last["type"] == "verification" and last["choice"] == "confirm_done" and last["confidence"] >= 0.65
     output = run["final_output"]
-    assert "2 passed" in output and "calc.py" in output
-    assert output.index("**Changed files**") < output.index("**Verification**")
+    assert output.endswith("2 tests passed.")
+    assert "**Changed files**" not in output and "**Verification**" not in output
+    assert "calc.py" in run["meta"]["changed_files"] and "pytest" in run["meta"]["test_command"]
     assert "Decision engine:" not in output
     rows = await calls(harness, run_id)
     roles = [r.role for r in rows]
@@ -138,7 +139,7 @@ async def test_escalation_answer_resumes_run(harness: AppHarness, mock_llm: Mock
         await asyncio.sleep(0.05)
     run = await wait_terminal(harness.client, run_id, timeout=150)
     assert run["status"] == "done" and run["decisions"][-1]["choice"] == "confirm_done"
-    assert "2 passed, 0 failed" in run["final_output"]
+    assert "2 tests passed." in run["final_output"]
     assert coder.attempts == 3
     escalated = [d for d in await decisions(harness.ctx, run_id) if d.choice == "escalate" and d.acted]
     assert escalated[0].label == "restart_same_agent"  # the user's answer became labelled training data
@@ -292,7 +293,7 @@ async def test_slash_commands(harness: AppHarness, mock_llm: MockLLM) -> None:
                                                                   encoding="utf-8")
     tested = (await harness.client.post("/api/runs", json={"text": "/test", "mode": "build"})).json()
     tested_run = await wait_terminal(harness.client, tested["id"], timeout=60)
-    assert tested_run["status"] == "done" and "2 passed" in tested_run["final_output"]
+    assert tested_run["status"] == "done" and "2 tests passed." in tested_run["final_output"]
 
 
 async def test_plugin_toggles_change_behaviour(harness: AppHarness, mock_llm: MockLLM) -> None:
@@ -389,7 +390,13 @@ async def test_coder_retries_automatically_and_retests(harness: AppHarness, mock
 
 
 @pytest.mark.timeout(180)
-async def test_tester_repairs_its_own_collection_error(harness: AppHarness, mock_llm: MockLLM) -> None:
+@pytest.mark.parametrize(("broken", "feedback"), [
+    ("def test_bad(:\n", "tester-authored"),
+    ("def helper(): pass\n", "No tests ran"),
+    ("import pytest\ndef test_skip(): pytest.skip()\n", "1 skipped"),
+])
+async def test_tester_repairs_its_own_suite(harness: AppHarness, mock_llm: MockLLM,
+                                           broken: str, feedback: str) -> None:
     await add_mock_provider(harness.client, mock_llm)
     tester_prompts: list[str] = []
 
@@ -400,7 +407,7 @@ async def test_tester_repairs_its_own_collection_error(harness: AppHarness, mock
             tester_prompts.append(turn.task)
             if len(tester_prompts) > 1:
                 return tools_reply(call("read_file", path="test_calc.py"))
-            return tools_reply(call("write_file", path="test_calc.py", content="def test_bad(:\n"))
+            return tools_reply(call("write_file", path="test_calc.py", content=broken))
         if turn.role == "tester" and turn.step == 1 and len(tester_prompts) > 1:
             return tools_reply(call("write_file", path="test_calc.py", content=TEST_CALC))
         return None
@@ -413,7 +420,7 @@ async def test_tester_repairs_its_own_collection_error(harness: AppHarness, mock
     roles = [row.role for row in rows]
     assert roles.count("coder") == 1
     assert roles.count("tester") == roles.count("test-runner") == 2
-    assert "test_calc.py" in tester_prompts[1] and "tester-authored" in tester_prompts[1]
+    assert "test_calc.py" in tester_prompts[1] and feedback in tester_prompts[1]
     assert run["decisions"][-1]["choice"] == "confirm_done"
 
 

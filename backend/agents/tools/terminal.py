@@ -137,7 +137,7 @@ def detect_test_command(workspace: Path) -> tuple[str, str] | None:
                         for path, _ in iter_files(workspace)))):
         return "pytest", "python -m pytest -q -rA --tb=short -p no:cacheprovider"
     if has("go.mod"):
-        return "go", "go test ./..."
+        return "go", "go test -v ./..."
     if has("Cargo.toml"):
         return "cargo", "cargo test"
     return None
@@ -191,8 +191,14 @@ def parse_test_output(framework: str, command: str, result: ExecResult) -> TestR
                 field = "skipped" if label == "ignored" else label
                 setattr(payload, field, getattr(payload, field) + int(count))
     elif framework == "go":
-        payload.passed = len(re.findall(r"^ok\s", text, re.M)) + len(re.findall(r"--- PASS", text))
-        payload.failed = len(re.findall(r"--- FAIL", text)) or len(re.findall(r"^FAIL\s", text, re.M))
+        # Count top-level tests once. Package "ok" can also mean every test was skipped.
+        payload.passed = len(re.findall(r"^--- PASS:", text, re.M))
+        payload.skipped = len(re.findall(r"^--- SKIP:", text, re.M))
+        payload.failed = len(re.findall(r"^--- FAIL:", text, re.M))
+        # Package summaries cannot prove an individual test passed.
+        payload.errors = len(re.findall(r"^FAIL\s+\S+.*\[(?:build|setup) failed\]", text, re.M))
+        if result.exit_code not in (0, None) and not (payload.failed or payload.errors):
+            payload.errors = 1
     if payload.passed == payload.failed == payload.errors == 0 and result.exit_code not in (0, 5, None):
         payload.errors = 1  # the runner itself failed (import error, syntax error, missing tool…)
     payload.collected = payload.passed + payload.failed + payload.errors + payload.skipped

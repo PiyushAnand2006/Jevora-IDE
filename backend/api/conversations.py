@@ -38,7 +38,8 @@ class ConversationEdit(BaseModel):
 
 
 def _run_public(run: Run) -> dict[str, Any]:
-    return {"id": run.id, "status": run.status, "mode": run.mode, "task": run.task, "workspace_id": run.workspace_id,
+    return {"id": run.id, "command": run.command, "attachments": run.attachments or [],
+            "status": run.status, "mode": run.mode, "task": run.task, "workspace_id": run.workspace_id,
             "created_at": iso(run.created_at), "started_at": iso(run.started_at),
             "finished_at": iso(run.finished_at), "error": run.error, "cancelled": run.cancelled,
             "total_tokens": run.total_tokens, "final_output": run.final_output or "", "meta": run.meta or {}}

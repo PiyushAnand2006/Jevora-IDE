@@ -214,7 +214,7 @@ async def test_password_reset_sends_the_verifiable_otp_through_smtp(secured: App
     assert response.status_code == 200
     assert len(sent) == 1
     assert sent[0]["To"] == "smtp@example.com"
-    assert sent[0]["Subject"] == "Your Jevora IDE password reset code"
+    assert sent[0]["Subject"] == "Your Jevora password reset code"
     match = re.search(r"code is: (\d{6})", sent[0].get_content())
     assert match is not None
 

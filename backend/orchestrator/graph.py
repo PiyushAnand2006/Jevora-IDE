@@ -31,6 +31,7 @@ from backend.agents.workspace_state import WorkspaceSnapshot, load_snapshot, sav
 from backend.conversations import owned_conversation
 from backend.core.logging import get_logger
 from backend.db.models import Run, Workspace
+from backend.orchestrator.autocommit import clean_for_autocommit
 from backend.orchestrator.executor import RunHandle
 from backend.orchestrator.nodes.analyst import analyst
 from backend.orchestrator.nodes.chat import chat
@@ -231,6 +232,8 @@ class Orchestrator:
         scope = self.app.agent_pool.scope(run.id, run.user_id,
                                           RunBudget(s.run_token_budget, s.run_cost_budget_usd, s.run_time_budget_s))
         workspace = await self._workspace_for(run)
+        allow_commit = (fresh and run.mode == "build" and s.auto_commit
+                        and await clean_for_autocommit(workspace))
         snapshot_path = self._snapshot_path(run.id)
         snapshot: WorkspaceSnapshot | None = None if fresh else await asyncio.to_thread(load_snapshot, snapshot_path)
         if snapshot is None:
@@ -251,6 +254,7 @@ class Orchestrator:
         rc = RunContext(app=self.app, run_id=run.id, user_id=run.user_id, mode=run.mode, task=run.task,
                         recorder=handle.recorder, scope=scope, workspace=workspace, workspace_id=run.workspace_id,
                         model_override=run.model_override, snapshot=snapshot, flags=flags, route_fn=route_fn)
+        rc.extras["allow_commit"] = allow_commit
         self._contexts[run.id] = rc
         return rc
 

@@ -1,5 +1,5 @@
 /**
- * Jevora IDE — application logic wired to the local backend.
+ * Jevora — application logic wired to the local backend.
  *
  * Every surface talks to the FastAPI backend served from the same origin:
  * runs (WebSocket streaming with polling fallback), providers & models, agents,
@@ -88,17 +88,27 @@ document.addEventListener('DOMContentLoaded', () => {
   function renderMarkdown(source) {
     const lines = escapeHtml(source || '').split('\n');
     const out = [];
-    let inCode = false;
+    let language = null;
     let code = [];
+    const closeCode = () => {
+      out.push(`<div class="answer-code"><div class="code-heading"><span>${language}</span>` +
+        `<button type="button" class="message-action-btn" data-copy-code>Copy code</button></div>` +
+        `<pre><code>${code.join('\n')}</code></pre></div>`);
+      code = [];
+      language = null;
+    };
     let list = null;
     const closeList = () => { if (list) { out.push(`</${list}>`); list = null; } };
     for (const line of lines) {
       if (line.trim().startsWith('```')) {
-        if (inCode) { out.push(`<pre><code>${code.join('\n')}</code></pre>`); code = []; inCode = false; }
-        else { closeList(); inCode = true; }
+        if (language !== null) closeCode();
+        else {
+          closeList();
+          language = line.trim().slice(3).trim().split(/\s+/)[0] || 'Code';
+        }
         continue;
       }
-      if (inCode) { code.push(line); continue; }
+      if (language !== null) { code.push(line); continue; }
       const heading = line.match(/^(#{1,3})\s+(.*)$/);
       const bullet = line.match(/^\s*[-*]\s+(.*)$/);
       const numbered = line.match(/^\s*\d+[.)]\s+(.*)$/);
@@ -109,7 +119,7 @@ document.addEventListener('DOMContentLoaded', () => {
       else if (!line.trim()) { closeList(); }
       else { closeList(); out.push(`<p>${inlineMarkdown(line)}</p>`); }
     }
-    if (inCode) out.push(`<pre><code>${code.join('\n')}</code></pre>`);
+    if (language !== null) closeCode();
     closeList();
     return out.join('');
   }
@@ -238,6 +248,7 @@ document.addEventListener('DOMContentLoaded', () => {
   let features = {};
   let currentUser = null;
   let currentDrawer = null;
+  let drawerRevision = 0;
   let drawerCleanup = null;
   let sessionRevision = 0;
   let conversationLoading = false;
@@ -247,9 +258,9 @@ document.addEventListener('DOMContentLoaded', () => {
 
   const MODE_COPY = {
     chat: {
-      title: 'What can I help you with?',
-      subtitle: 'Ask questions, share files, search the web, or switch modes when you want deeper work.',
-      placeholder: 'Ask anything about your project or idea…',
+      title: 'What are we working on?',
+      subtitle: 'Ask about your code, or choose a task to start a draft.',
+      placeholder: 'Ask a question, @ mention a file, or type / for commands…',
     },
     build: {
       title: 'What should we build?',
@@ -305,6 +316,12 @@ document.addEventListener('DOMContentLoaded', () => {
 
   function applyModeSurface() {
     const copy = MODE_COPY[currentMode] || MODE_COPY.chat;
+    modeDropdownItems.forEach((item) => {
+      const selected = item.dataset.mode === currentMode;
+      item.classList.toggle('active', selected);
+      item.setAttribute('aria-selected', String(selected));
+    });
+    if (modeDropdownLabel) modeDropdownLabel.textContent = currentMode.charAt(0).toUpperCase() + currentMode.slice(1);
     if (greetingHeading) greetingHeading.textContent = copy.title;
     if (greetingSubtitle) greetingSubtitle.textContent = copy.subtitle;
     if (agentInput && !conversationLoading && !runStarting) {
@@ -332,10 +349,15 @@ document.addEventListener('DOMContentLoaded', () => {
     const stopping = !conversationLoading && !runStarting && activeViews.length > 0;
     sendBtn.classList.toggle('stop-btn', stopping);
     sendBtn.innerHTML = stopping ? STOP_ICON : SEND_ICON;
-    sendBtn.title = stopping ? 'Stop generating' : 'Send';
+    sendBtn.title = stopping ? 'Stop generating' : busy ? 'Please wait…' : 'Send (Enter)';
+    sendBtn.setAttribute('aria-label', sendBtn.title);
+    if (modeDropdownBtn) modeDropdownBtn.disabled = busy;
+    updateWorkspaceLabel();
     sendBtn.disabled = busy && !stopping;
     agentInput.disabled = conversationLoading;
-    agentInput.placeholder = conversationLoading ? 'Loading conversation…' : busy ? 'The agent is working…' : conversationId ? 'Continue this conversation…' : 'How can I help you today?';
+    agentInput.placeholder = conversationLoading ? 'Loading conversation…' : busy ? 'Draft a follow-up while the agent works…'
+      : activeTab === 'agent' ? 'Describe the agent you want to create…'
+      : conversationId ? 'Continue this conversation…' : (MODE_COPY[currentMode] || MODE_COPY.chat).placeholder;
     const context = $('conversationContext');
     if (context) context.hidden = !conversationId;
     if ($('conversationTitle')) $('conversationTitle').textContent = activeConversationTitle || 'Conversation';
@@ -443,6 +465,7 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   function beginConversationSession(clearStored = true) {
+    returnToConversation();
     sessionRevision += 1;
     activeRunViews.forEach((view) => view.dispose());
     activeRunViews.clear();
@@ -544,17 +567,14 @@ document.addEventListener('DOMContentLoaded', () => {
   // =========================================================================
   // 3. Sidebar, tabs, mode dropdown
   // =========================================================================
-  if (sidebarToggleBtn && sidebarColumn) {
-    // the Context & Tools panel starts hidden; the toolbar button opens it
-    sidebarColumn.classList.toggle('collapsed', !isSidebarOpen);
-    sidebarToggleBtn.classList.toggle('active', isSidebarOpen);
-    sidebarToggleBtn.addEventListener('click', () => {
-      isSidebarOpen = !isSidebarOpen;
-      sidebarColumn.classList.toggle('collapsed', !isSidebarOpen);
-      sidebarToggleBtn.classList.toggle('active', isSidebarOpen);
-      showToast(isSidebarOpen ? 'Context & Tools panel opened' : 'Context & Tools panel hidden');
-    });
+  function setSidebarOpen(open) {
+    isSidebarOpen = open;
+    sidebarColumn?.classList.toggle('collapsed', !open);
+    sidebarToggleBtn?.classList.toggle('active', open);
+    sidebarToggleBtn?.setAttribute('aria-expanded', String(open));
   }
+  setSidebarOpen(isSidebarOpen);
+  sidebarToggleBtn?.addEventListener('click', () => setSidebarOpen(!isSidebarOpen));
 
   // Mobile: the left sidebar slides in over the content (hamburger toggle).
   const mobileNavBtn = $('mobileNavBtn');
@@ -562,8 +582,8 @@ document.addEventListener('DOMContentLoaded', () => {
     e.stopPropagation();
     document.body.classList.toggle('mobile-nav-open');
   });
-  $('sidebarProjects')?.addEventListener('click', (e) => {
-    if (e.target.closest('.conversation-row')) document.body.classList.remove('mobile-nav-open');
+  document.querySelector('.left-sidebar')?.addEventListener('click', (e) => {
+    if (e.target.closest('.conversation-row, .left-nav-item')) document.body.classList.remove('mobile-nav-open');
   });
   document.addEventListener('click', (e) => {
     if (!document.body.classList.contains('mobile-nav-open')) return;
@@ -577,11 +597,19 @@ document.addEventListener('DOMContentLoaded', () => {
   const createAgentBtn = $('createAgentBtn');
   const modeDropdownWrapperEl = $('modeDropdownWrapper');
 
+  function returnToConversation() {
+    if ($('editorWorkspace')?.hidden === false) $('editorToggleBtn')?.click();
+  }
+
   leftTabs.forEach((tab) => {
     tab.addEventListener('click', () => {
+      if (conversationBusy()) { showToast('Wait for the current task to finish'); return; }
+      returnToConversation();
       leftTabs.forEach((t) => t.classList.remove('active'));
       tab.classList.add('active');
       activeTab = tab.dataset.leftTab;
+      if ($('quickChipsRow')) $('quickChipsRow').hidden = activeTab === 'agent';
+      renderAttachments();
       if (activeTab === 'build') {
         leftTabBuild.classList.add('active');
         leftTabAgent.classList.remove('active');
@@ -593,8 +621,8 @@ document.addEventListener('DOMContentLoaded', () => {
         if (modeDropdownWrapperEl) modeDropdownWrapperEl.style.display = 'none';
         modeDropdownMenu?.classList.remove('open');
         modeDropdownBtn?.classList.remove('open');
-        if (greetingHeading) greetingHeading.textContent = 'Create anything you can imagine';
-        if (greetingSubtitle) greetingSubtitle.textContent = 'Design custom autonomous agents with specialized tools and unique workflows';
+        if (greetingHeading) greetingHeading.textContent = 'Create a custom agent';
+        if (greetingSubtitle) greetingSubtitle.textContent = 'Describe its role, the tools it needs, and how it should verify its work.';
         if (agentInput) agentInput.placeholder = 'Describe the agent you want to create...';
         loadAgents();
       }
@@ -618,7 +646,27 @@ document.addEventListener('DOMContentLoaded', () => {
     agentInput?.focus();
   });
 
+  function closeModeMenu() {
+    modeDropdownMenu?.classList.remove('open');
+    modeDropdownBtn?.classList.remove('open');
+    modeDropdownBtn?.setAttribute('aria-expanded', 'false');
+  }
+
   if (modeDropdownBtn && modeDropdownMenu) {
+    modeDropdownWrapperEl?.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') {
+        closeModeMenu();
+        modeDropdownBtn.focus();
+      }
+      if (!['ArrowUp', 'ArrowDown'].includes(e.key)) return;
+      e.preventDefault();
+      const items = [...modeDropdownItems];
+      const index = items.indexOf(e.target);
+      if (!modeDropdownMenu.classList.contains('open')) modeDropdownBtn.click();
+      const next = index < 0 ? items.find((item) => item.classList.contains('active'))
+        : items[(index + (e.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length];
+      next?.focus();
+    });
     modeDropdownBtn.addEventListener('click', (e) => {
       e.stopPropagation();
       const isOpen = modeDropdownMenu.classList.toggle('open');
@@ -629,17 +677,25 @@ document.addEventListener('DOMContentLoaded', () => {
     modeDropdownItems.forEach((item) => {
       item.addEventListener('click', (e) => {
         e.stopPropagation();
-        modeDropdownItems.forEach((i) => i.classList.remove('active'));
-        item.classList.add('active');
+        if (conversationBusy()) return;
         const selectedMode = item.dataset.mode;
-        if (selectedMode !== currentMode) resetConversation();
+        if (selectedMode !== currentMode && conversationId) {
+          if (activeAttachments.some((a) => a.uploading)) { showToast('Wait for uploads to finish'); return; }
+          const draft = agentInput.value;
+          const files = activeAttachments;
+          const project = projectsCache.find((p) => p.id === conversationProjectId);
+          if (conversationProjectId && !project) { showToast('Open the project before switching modes'); return; }
+          if (conversationProjectId !== (getActiveProject()?.id || null)) setActiveProject(project);
+          resetConversation('Started a new conversation in this mode');
+          activeAttachments = files;
+          renderAttachments();
+          agentInput.value = draft;
+          agentInput.dispatchEvent(new Event('input'));
+        }
         currentMode = selectedMode;
-        const modeTitle = item.querySelector('.mode-item-title')?.textContent || selectedMode;
-        if (modeDropdownLabel) modeDropdownLabel.textContent = modeTitle;
-        modeDropdownMenu.classList.remove('open');
-        modeDropdownBtn.classList.remove('open');
-        modeDropdownBtn.setAttribute('aria-expanded', 'false');
-        showToast(`Switched to ${modeTitle} mode`);
+        closeModeMenu();
+        returnToConversation();
+        agentInput.focus();
         applyModeSurface();
       });
     });
@@ -651,15 +707,14 @@ document.addEventListener('DOMContentLoaded', () => {
   attachToggleBtn?.addEventListener('click', (e) => {
     e.stopPropagation();
     attachMenu.classList.toggle('open');
-    modeDropdownMenu?.classList.remove('open');
-    modeDropdownBtn?.classList.remove('open');
+    closeModeMenu();
+    if (commandPopover) commandPopover.hidden = true;
+    hideMentionPopover();
   });
 
   document.addEventListener('click', (e) => {
     if (modeDropdownMenu && !modeDropdownMenu.contains(e.target) && !modeDropdownBtn?.contains(e.target)) {
-      modeDropdownMenu.classList.remove('open');
-      modeDropdownBtn?.classList.remove('open');
-      modeDropdownBtn?.setAttribute('aria-expanded', 'false');
+      closeModeMenu();
     }
     if (attachMenu && !attachMenu.contains(e.target) && !attachToggleBtn?.contains(e.target)) attachMenu.classList.remove('open');
     if (commandPopover && !commandPopover.hidden && !commandPopover.contains(e.target)) commandPopover.hidden = true;
@@ -676,6 +731,7 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   async function uploadFiles(files) {
+    const revision = sessionRevision;
     const placeholders = files.map((f) => ({ id: null, filename: f.name, kind: f.type.startsWith('image/') ? 'image' : 'file', uploading: true }));
     activeAttachments.push(...placeholders);
     renderAttachments();
@@ -683,10 +739,12 @@ document.addEventListener('DOMContentLoaded', () => {
     files.forEach((f) => form.append('files', f));
     try {
       const result = await api.request('POST', '/api/attachments', form);
+      if (revision !== sessionRevision) return;
       activeAttachments = activeAttachments.filter((a) => !placeholders.includes(a));
       result.attachments.forEach((att) => activeAttachments.push({ id: att.id, filename: att.filename, kind: att.kind }));
       showToast(`Attached ${result.attachments.map((a) => a.filename).join(', ')}`);
     } catch (error) {
+      if (revision !== sessionRevision) return;
       activeAttachments = activeAttachments.filter((a) => !placeholders.includes(a));
       showToast(`Upload failed: ${error.message}`);
     }
@@ -723,7 +781,7 @@ document.addEventListener('DOMContentLoaded', () => {
   let commandsCache = null;
   async function openCommandPopover() {
     if (!commandPopover) return;
-    try { commandsCache = commandsCache || await api.get('/api/commands'); } catch (_) { commandsCache = []; }
+    try { commandsCache = commandsCache || await api.get('/api/commands'); } catch (error) { showToast(error.message); return; }
     commandPopover.innerHTML = commandsCache.map((c) => `
       <button type="button" data-name="${escapeHtml(c.name)}"><span class="cp-name">${escapeHtml(c.name)} <span style="font-weight:400;color:var(--text-muted)">${escapeHtml(c.args_hint || '')}</span></span>
       <span class="cp-desc">${escapeHtml(c.description)}</span></button>`).join('') || '<div class="drawer-muted" style="padding:8px">No commands available</div>';
@@ -930,6 +988,11 @@ document.addEventListener('DOMContentLoaded', () => {
     scrollMessagesToBottom();
   }
 
+  document.addEventListener('click', (event) => {
+    const button = event.target.closest('[data-copy-code]');
+    if (button) copyText(button.closest('.answer-code').querySelector('code').textContent);
+  });
+
   async function copyText(text) {
     try {
       if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
@@ -971,35 +1034,70 @@ document.addEventListener('DOMContentLoaded', () => {
   function addAssistantActions(container, content, retry) {
     const actions = document.createElement('div');
     actions.className = 'message-actions';
-    actions.innerHTML = '<button type="button" class="message-action-btn" data-action="copy">Copy</button>' +
-      (retry ? '<button type="button" class="message-action-btn" data-action="retry">Retry</button>' : '');
+    actions.innerHTML = '<button type="button" class="message-action-btn" data-action="copy"><svg width="14" height="14" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="7" y="7" width="10" height="11" rx="2"/><path d="M4 13H3V2h10v2"/></svg>Copy</button>' +
+      (retry ? '<button type="button" class="message-action-btn" data-action="retry"><svg width="14" height="14" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M3 3v5h5M3 8a7 7 0 1 1 1 6"/></svg>Retry</button>' : '');
     actions.querySelector('[data-action="copy"]')?.addEventListener('click', () => copyText(content));
     actions.querySelector('[data-action="retry"]')?.addEventListener('click', () => retry());
     container.appendChild(actions);
   }
 
-  function renderAssistantBubble(content, { sources = [], retry = null } = {}) {
+  function addRunFiles(container, run) {
+    if (!run) return;
+    const diff = run.artifacts?.find((a) => a.kind === 'diff')?.meta;
+    const deleted = new Set(diff?.deleted_files || run.meta?.deleted_files || []);
+    const files = new Set([...(diff?.files || run.meta?.changed_files || []), ...deleted]);
+    if (!files.size) return;
+    const row = document.createElement('div');
+    row.className = 'run-files-row';
+    row.setAttribute('role', 'group');
+    row.setAttribute('aria-label', 'Changed files');
+    for (const path of [...files].slice(0, 20)) {
+      const removed = deleted.has(path);
+      const chip = document.createElement(removed ? 'span' : 'button');
+      chip.className = removed ? 'run-file-chip deleted' : 'run-file-chip';
+      chip.textContent = path;
+      chip.title = removed ? path + ' (deleted)' : 'Open ' + path;
+      if (!removed) {
+        chip.type = 'button';
+        chip.addEventListener('click', () => {
+          if (window.jevoraOpenEditor) window.jevoraOpenEditor(path, run.workspace_id);
+          else showToast('The editor is unavailable in this view');
+        });
+      }
+      row.appendChild(chip);
+    }
+    container.appendChild(row);
+  }
+
+  function renderAssistantBubble(content, { run, sources = [], retry = null } = {}) {
     const bubble = document.createElement('div');
     bubble.className = 'message-bubble agent';
     const sourceHtml = renderSources(sources);
     bubble.innerHTML = '<div class="bubble-header"><span class="tool-dot"></span><span>Jevora</span></div>' +
       `<div class="bubble-content"><div class="md-content assistant-response">${renderMarkdown(answerWithoutSourceFooter(content || '', sources))}</div>${sourceHtml}</div>`;
     const bubbleContent = bubble.querySelector('.bubble-content');
+    addRunFiles(bubbleContent, run);
     addAssistantActions(bubbleContent, content || '', retry);
     return bubble;
   }
 
-  function handleSendMessage() {
-    // While a run streams, the composer button acts as Stop (ZCode-style).
-    const activeViews = [...activeRunViews].filter((view) => !view.finished);
-    if (!conversationLoading && !runStarting && activeViews.length) {
-      activeViews.forEach((view) => view.cancel());
-      return;
-    }
-    if (conversationLoading || runStarting || activeViews.length) return;
+  async function handleSendMessage() {
+    if (conversationBusy()) { showToast('Your draft is ready to send when the task finishes'); return; }
+    if (activeTab === 'agent' && activeAttachments.length) { showToast('Remove attachments before creating an agent'); return; }
     const text = agentInput.value.trim();
     if (activeAttachments.some((a) => a.uploading)) { showToast('Wait for uploads to finish'); return; }
     if (!text && activeAttachments.length === 0) return;
+    if (activeTab === 'build' && text.startsWith('/')) {
+      const revision = sessionRevision;
+      try { commandsCache ||= await api.get('/api/commands'); }
+      catch (error) { showToast(error.message); return; }
+      if (revision !== sessionRevision || conversationBusy() || agentInput.value.trim() !== text || activeTab !== 'build') return;
+      const command = commandsCache.find((c) => c.name === text.split(' ', 1)[0].toLowerCase());
+      if (command?.mode && command.mode !== currentMode) {
+        [...modeDropdownItems].find((item) => item.dataset.mode === command.mode)?.click();
+        if (currentMode !== command.mode) return;
+      }
+    }
     const attachments = activeAttachments.slice();
     streamContainer.querySelectorAll('.conversation-empty').forEach((state) => state.remove());
     appendUserBubble(text, attachments);
@@ -1009,11 +1107,16 @@ document.addEventListener('DOMContentLoaded', () => {
     renderAttachments();
     if (commandPopover) commandPopover.hidden = true;
     if (activeTab === 'agent') generateAgent(text);
-    else runAgentTask(text || 'Review the attached context', attachments.map((a) => a.id));
+    else runAgentTask(text || 'Review the attached context', attachments.map((a) => a.id), attachments);
   }
 
-  sendBtn.addEventListener('click', handleSendMessage);
+  sendBtn.addEventListener('click', () => {
+    if (sendBtn.classList.contains('stop-btn')) {
+      activeRunViews.forEach((view) => { if (!view.finished) view.cancel(); });
+    } else handleSendMessage();
+  });
   agentInput.addEventListener('keydown', (e) => {
+    if (e.isComposing) return;
     if (!mentionPopover.hidden) {
       if (e.key === 'ArrowDown') {
         e.preventDefault();
@@ -1045,9 +1148,25 @@ document.addEventListener('DOMContentLoaded', () => {
   });
   agentInput.addEventListener('click', updateMentionPopover);
 
-  document.querySelectorAll('.quick-chip').forEach((chip) => {
+  $('commandsBtn')?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    closeModeMenu();
+    attachMenu?.classList.remove('open');
+    hideMentionPopover();
+    agentInput.focus();
+    if (commandPopover.hidden) openCommandPopover();
+    else commandPopover.hidden = true;
+  });
+
+  const starters = [...document.querySelectorAll('.quick-chip')];
+  starters.forEach((chip) => {
     chip.addEventListener('click', () => {
-      if (chip.dataset.prompt && agentInput) { agentInput.value = chip.dataset.prompt; handleSendMessage(); }
+      if (conversationBusy() || activeTab !== 'build') return;
+      document.querySelector('.mode-dropdown-item[data-mode="' + chip.dataset.mode + '"]')?.click();
+      const previous = starters.find((item) => agentInput.value.startsWith(item.dataset.prompt));
+      agentInput.value = chip.dataset.prompt + agentInput.value.slice(previous?.dataset.prompt.length || 0);
+      agentInput.focus();
+      agentInput.dispatchEvent(new Event('input'));
     });
   });
 
@@ -1069,7 +1188,7 @@ document.addEventListener('DOMContentLoaded', () => {
         <div class="bubble-content">
           <div class="chat-typing" style="display:none"><span class="typing-indicator" style="color:var(--text-secondary);"><span style="display:inline-block;animation:pulse 1s infinite;">●</span> thinking…</span></div>
           <div class="run-meta-row">
-            <span class="run-status-chip"><span class="pulse"></span><span class="rs-text">queued</span></span>
+            <span class="run-status-chip" role="status"><span class="pulse"></span><span class="rs-text">queued</span></span>
             <span class="drawer-muted rs-models"></span>
             <button class="run-cancel-btn" type="button">Cancel</button>
           </div>
@@ -1077,7 +1196,7 @@ document.addEventListener('DOMContentLoaded', () => {
           <details class="run-tree" open><summary>Agents</summary><div class="tree-root"></div></details>
           <div class="stream-text md-content"></div>
           <div class="final-output md-content"></div>
-          <details class="run-verification" hidden><summary>Verification details</summary><div class="decision-line"></div></details>
+          <details class="run-verification" hidden><summary>Activity and checks</summary><div class="decision-line"></div></details>
           <div class="escalation-slot"></div>
         </div>`;
       this.typingEl = this.el.querySelector('.chat-typing');
@@ -1099,13 +1218,13 @@ document.addEventListener('DOMContentLoaded', () => {
       const metaRow = this.el.querySelector('.run-meta-row');
       if (metaRow && this.runId && !this.minimal) {
         const tl = document.createElement('button');
-        tl.className = 'run-cancel-btn';
+        tl.className = 'run-inspect-btn';
         tl.type = 'button';
         tl.textContent = 'Timeline';
         tl.title = 'Agent tree with Jevora verdicts';
         tl.addEventListener('click', () => window.jevoraOpenTimeline?.(this.runId));
         const diffBtn = document.createElement('button');
-        diffBtn.className = 'run-cancel-btn';
+        diffBtn.className = 'run-inspect-btn';
         diffBtn.type = 'button';
         diffBtn.textContent = 'Changes';
         diffBtn.title = 'Files changed in this run';
@@ -1184,6 +1303,8 @@ document.addEventListener('DOMContentLoaded', () => {
 
     handle(event) {
       if (!this.isCurrent()) return null;
+      // Heartbeats carry a server-wide sequence, not the last event delivered for this run.
+      if (event.type === 'heartbeat' || event.type === 'pong') return null;
       if (event.seq) this.lastSeq = Math.max(this.lastSeq, event.seq);
       const data = event.data || {};
       switch (event.type) {
@@ -1318,10 +1439,15 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     async cancel() {
+      if (this.finished || this.cancelBtn.disabled) return;
+      this.cancelBtn.disabled = true;
       try {
         await api.post(`/api/runs/${encodeURIComponent(this.runId)}/cancel`);
-        showToast('Run cancelled');
-      } catch (error) { showToast(`Cancel failed: ${error.message}`); }
+        showToast('Cancellation requested');
+      } catch (error) {
+        this.cancelBtn.disabled = false;
+        showToast(`Cancel failed: ${error.message}`);
+      }
     }
 
     finalize(run) {
@@ -1344,8 +1470,10 @@ document.addEventListener('DOMContentLoaded', () => {
       }
       this.el.querySelector('.message-actions')?.remove();
       const bubbleContent = this.finalEl.parentElement || this.finalEl.parent || this.el;
+      bubbleContent.querySelector('.run-files-row')?.remove();
+      bubbleContent.querySelector('.source-list')?.remove();
       const sourceHtml = renderSources(sources);
-      if (sourceHtml) bubbleContent.innerHTML += sourceHtml;
+      if (sourceHtml) bubbleContent.insertAdjacentHTML('beforeend', sourceHtml);
       // Screen-test evidence: screenshots captured by the computer-use agent.
       const shots = (run.artifacts || []).filter((a) => a.kind === 'screenshot' && a.path);
       if (shots.length) {
@@ -1356,42 +1484,22 @@ document.addEventListener('DOMContentLoaded', () => {
           `<img src="${artifactUrl(s.path)}" alt="Screen test step ${s.meta?.step ?? i + 1}" loading="lazy"></a>`).join('');
         bubbleContent.appendChild(grid);
       }
-      // Files this run touched — click to open in the editor.
-      const diffArt = (run.artifacts || []).find((a) => a.kind === 'diff');
-      const changedFiles = diffArt?.meta?.files || [];
-      const deletedFiles = diffArt?.meta?.deleted_files || [];
-      if (changedFiles.length || deletedFiles.length) {
-        const row = document.createElement('div');
-        row.className = 'run-files-row';
-        row.innerHTML = '<div class="run-files-label">Files changed — click to open in the editor</div>';
-        changedFiles.slice(0, 20).forEach((p) => {
-          const chip = document.createElement('button');
-          chip.type = 'button';
-          chip.className = 'run-file-chip';
-          chip.textContent = p.split('/').pop();
-          chip.title = p;
-          chip.addEventListener('click', () => {
-            if (window.jevoraOpenEditor) window.jevoraOpenEditor(p, run.workspace_id);
-            else showToast('The editor is unavailable in this view');
-          });
-          row.appendChild(chip);
-        });
-        deletedFiles.slice(0, 10).forEach((p) => {
-          const chip = document.createElement('span');
-          chip.className = 'run-file-chip deleted';
-          chip.textContent = p.split('/').pop();
-          chip.title = `${p} (deleted)`;
-          row.appendChild(chip);
-        });
-        bubbleContent.appendChild(row);
-      }
+      addRunFiles(bubbleContent, run);
+      bubbleContent.appendChild(this.verificationDetails);
       addAssistantActions(bubbleContent, run.final_output || '', () => {
-        runAgentTask(run.task || '', run.attachments || []);
+        retryRun(run);
       });
       const decision = run.decisions?.findLast((entry) => ['verification', 'completion'].includes(entry.type));
-      this.verificationDetails.hidden = this.minimal || (!decision && !run.iteration_count);
+      const complete = run.status === 'done' && !this.minimal;
+      this.verificationDetails.hidden = this.minimal || (!complete && !decision && !run.iteration_count);
+      if (complete) {
+        // Keep the controls and their listeners, but put the result first after completion.
+        this.verificationDetails.appendChild(this.el.querySelector('.run-meta-row'));
+        this.verificationDetails.appendChild(this.tasksEl);
+        this.verificationDetails.appendChild(this.treeBox);
+      }
       if (!this.verificationDetails.hidden) {
-        const details = [run.status];
+        const details = decision ? [run.status] : [];
         if (decision) {
           details.push(`${decision.choice} (${Math.round(decision.confidence * 100)}% confidence)`);
           if (decision.engine) details.push(decision.engine);
@@ -1401,6 +1509,7 @@ document.addEventListener('DOMContentLoaded', () => {
           details.push(`${run.iteration_count} ${label}`);
         }
         if (decision?.reason) details.push(decision.reason);
+        if (run.meta?.test_command) details.push(run.meta.test_command);
         this.decisionEl.textContent = details.join(' · ');
       }
       if (run.models_used?.length) this.models.textContent = run.models_used.join(' · ');
@@ -1412,15 +1521,6 @@ document.addEventListener('DOMContentLoaded', () => {
       refreshStatus();
       refreshConversationLists();
     }
-  }
-
-  async function waitForRun(runId) {
-    for (let attempt = 0; attempt < 3000; attempt++) {
-      const run = await api.get(`/api/runs/${encodeURIComponent(runId)}`);
-      if (TERMINAL.includes(run.status)) return run;
-      await new Promise((resolve) => setTimeout(resolve, 600));
-    }
-    throw new Error('Run timed out while waiting for the orchestrator');
   }
 
   function streamRun(view) {
@@ -1485,11 +1585,24 @@ document.addEventListener('DOMContentLoaded', () => {
       catch (_) { fallback(); return; }
       socket = ws;
       connectionTimer = setTimeout(() => { if (isCurrent() && ws.readyState !== WebSocket.OPEN) { closedByUs = true; ws.close(); fallback(); } }, 4000);
-      ws.onopen = () => clearTimeout(connectionTimer);
+      const watchHeartbeat = () => {
+        clearTimeout(connectionTimer);
+        // The server sends a heartbeat every 15 seconds. Resume from the last run event.
+        connectionTimer = setTimeout(() => {
+          if (!isCurrent() || view.finished || socket !== ws) return;
+          ws.onclose = null;
+          ws.close();
+          if (++retries <= 3) open();
+          else fallback();
+        }, 45000);
+      };
+      ws.onopen = watchHeartbeat;
       ws.onmessage = (message) => {
-        if (!isCurrent()) return;
+        if (!isCurrent() || socket !== ws || closedByUs) return;
+        watchHeartbeat();
         let event;
         try { event = JSON.parse(message.data); } catch (_) { return; }
+        retries = 0;
         if (view.handle(event) === 'terminal') finish();
       };
       ws.onerror = () => {};
@@ -1503,27 +1616,38 @@ document.addEventListener('DOMContentLoaded', () => {
     open();
   }
 
-  async function runAgentTask(prompt, attachmentIds) {
+  function retryRun(run) {
+    const prompt = (run.command ? run.command + ' ' : '') + (run.task || '');
+    return runAgentTask(prompt, run.attachments || []);
+  }
+
+  async function runAgentTask(prompt, attachmentIds, draftFiles) {
+    if (conversationBusy()) { showToast('Wait for the current task to finish'); return; }
     // A first message is navigation too: a slow boot restore must not replace it.
     if (!conversationId) { sessionRevision += 1; setConversationId(null); }
     const revision = sessionRevision;
     runStarting = true;
     updateConversationComposer();
-    const label = selectedAgent ? `${selectedAgent.name} · custom agent` : `IDE Agent (${currentMode.toUpperCase()}) · LangGraph Orchestrator`;
+    const label = selectedAgent ? `${selectedAgent.name} · custom agent` : `Jevora · ${modeDropdownLabel?.textContent || currentMode}`;
     const placeholder = document.createElement('div');
     placeholder.className = 'message-bubble agent';
     placeholder.innerHTML = `<div class="bubble-header"><span class="tool-dot"></span><span>${escapeHtml(label)}</span></div>
       <div class="bubble-content"><div class="typing-indicator" style="color:var(--text-secondary);"><span style="display:inline-block;animation:pulse 1s infinite;">●</span> Routing to the local agent pool…</div></div>`;
     streamContainer.appendChild(placeholder);
     scrollMessagesToBottom();
+    let created;
     try {
       const body = { text: prompt, mode: currentMode === 'general' ? 'research' : currentMode, model: selectedModel.key,
         web_search: currentMode === 'research' || webSearchEnabled, attachments: attachmentIds,
         project_id: currentWorkspaceId(), mentions: extractMentions(prompt) };
       if (selectedAgent) body.agent_id = selectedAgent.id;
       if (conversationId) body.conversation_id = conversationId;
-      const created = await api.post('/api/runs', body);
+      created = await api.post('/api/runs', body);
       if (revision !== sessionRevision) return;
+      if (created.mode && created.mode !== currentMode) {
+        currentMode = created.mode;
+        applyModeSurface();
+      }
       if (created.conversation_id) {
         conversationProjectId = body.project_id;
         setConversationId(created.conversation_id);
@@ -1534,7 +1658,7 @@ document.addEventListener('DOMContentLoaded', () => {
         });
       }
       if (!activeConversationTitle) activeConversationTitle = prompt.slice(0, 100);
-      const view = new RunView(created.id, selectedAgent ? label : (currentMode === 'chat' ? 'Chat' : label),
+      const view = new RunView(created.id, !selectedAgent && currentMode === 'chat' ? 'Jevora' : label,
         { minimal: currentMode === 'chat' && !selectedAgent });
       placeholder.replaceWith(view.el);
       view.setStatus(created.status);
@@ -1543,7 +1667,18 @@ document.addEventListener('DOMContentLoaded', () => {
       refreshConversationLists();
     } catch (error) {
       if (revision !== sessionRevision) return;
-      placeholder.querySelector('.bubble-content').innerHTML = `<p>${escapeHtml(error.status === 422 || error.status === 413 ? error.message : 'Unable to reach the local backend. Start it with')} ${error.status ? '' : '<code>python -m uvicorn backend.main:app --reload</code>.'}</p><p style="font-size:12px;color:var(--text-secondary);">${escapeHtml(error.message)}</p>`;
+      const message = created ? 'Task started. Reopen it from Conversations to follow progress.'
+        : error.status ? 'Could not start the task.' : 'Connection lost. Check Conversations before resending.';
+      const content = placeholder.querySelector('.bubble-content');
+      content.setAttribute('role', 'alert');
+      content.textContent = message + ' ' + error.message;
+      if (!created && draftFiles && !agentInput.value && !activeAttachments.length) {
+        agentInput.value = prompt;
+        activeAttachments = draftFiles;
+        renderAttachments();
+        agentInput.dispatchEvent(new Event('input'));
+        agentInput.focus();
+      }
       scrollMessagesToBottom();
     } finally {
       if (revision === sessionRevision) { runStarting = false; updateConversationComposer(); }
@@ -1591,7 +1726,7 @@ document.addEventListener('DOMContentLoaded', () => {
         <button class="chip-btn" type="button" data-act="perms">Permissions</button>
         <button class="chip-btn" type="button" data-act="export">Export</button>
         <button class="chip-btn danger" type="button" data-act="delete">Delete</button></div>`;
-      card.querySelector('[data-act="use"]').addEventListener('click', (e) => { e.stopPropagation(); selectAgent({ id: agent.id, name: agent.name }); });
+      card.querySelector('[data-act="use"]').addEventListener('click', (e) => { e.stopPropagation(); selectAgent(agent); });
       card.querySelector('[data-act="perms"]').addEventListener('click', (e) => {
         e.stopPropagation();
         window.jevoraEditPermissions?.(agent.id, agent.name, agent.tool_permissions || []);
@@ -1627,10 +1762,13 @@ document.addEventListener('DOMContentLoaded', () => {
       <div class="drawer-section-label" style="margin-top:8px">MEMORY</div><div class="drawer-muted">${escapeHtml(cfg.memory_scope)}</div></div>
       <div class="drawer-card"><div class="drawer-section-label">SYSTEM PROMPT</div><div class="md-content" style="font-size:12.5px">${renderMarkdown(cfg.system_prompt || '')}</div></div>
       <button class="chip-btn primary" type="button" id="useAgentBtn">Use this agent</button></div>`;
-    $('useAgentBtn').addEventListener('click', () => { closeDrawer(); selectAgent({ id: agent.id, name: agent.name }); });
+    $('useAgentBtn').addEventListener('click', () => { closeDrawer(); selectAgent(agent); });
   }
 
   async function generateAgent(description) {
+    const revision = sessionRevision;
+    runStarting = true;
+    updateConversationComposer();
     ensureChatStage();
     const bubble = document.createElement('div');
     bubble.className = 'message-bubble agent';
@@ -1640,14 +1778,19 @@ document.addEventListener('DOMContentLoaded', () => {
     scrollMessagesToBottom();
     try {
       const agent = await api.post('/api/agents/generate', { description });
+      if (revision !== sessionRevision) return;
       const cfg = agent.config || {};
       bubble.querySelector('.bubble-content').innerHTML = `<p>Created agent <strong>${escapeHtml(agent.name)}</strong>${agent.generated_by === 'heuristic' ? ' (from a template — add a model provider for AI-designed agents)' : ''}.</p>
         <p class="drawer-muted">Tools: ${escapeHtml((cfg.tool_permissions || []).join(', '))} · Memory: ${escapeHtml(cfg.memory_scope)}</p>
         <div class="esc-actions" style="display:flex;gap:8px;margin-top:8px"><button class="chip-btn primary" type="button">Use this agent</button></div>`;
-      bubble.querySelector('button').addEventListener('click', () => selectAgent({ id: agent.id, name: agent.name }));
+      bubble.querySelector('button').addEventListener('click', () => selectAgent(agent));
       loadAgents();
     } catch (error) {
+      if (revision !== sessionRevision) return;
+      if (!agentInput.value) agentInput.value = description;
       bubble.querySelector('.bubble-content').innerHTML = `<p>Could not create the agent: ${escapeHtml(error.message)}</p>`;
+    } finally {
+      if (revision === sessionRevision) { runStarting = false; updateConversationComposer(); }
     }
     scrollMessagesToBottom();
   }
@@ -1656,7 +1799,10 @@ document.addEventListener('DOMContentLoaded', () => {
   // 7. Drawers: files, terminal, MCP, plugins, history, VMs
   // =========================================================================
   function openDrawer(title, kind) {
+    document.body.classList.remove('mobile-nav-open');
+    if (isSidebarOpen && mobileNavBtn?.offsetWidth) setSidebarOpen(false);
     if (drawerCleanup) { drawerCleanup(); drawerCleanup = null; }
+    drawerRevision++;
     currentDrawer = kind;
     drawerTitle.textContent = title;
     drawerBody.innerHTML = '<div class="drawer-muted">Loading…</div>';
@@ -1667,6 +1813,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
   function closeDrawer() {
     if (drawerCleanup) { drawerCleanup(); drawerCleanup = null; }
+    drawerRevision++;
     currentDrawer = null;
     drawerOverlay.classList.remove('active');
     toolDrawer.classList.remove('open');
@@ -1830,25 +1977,65 @@ document.addEventListener('DOMContentLoaded', () => {
     drawerCleanup = () => { observer.disconnect(); dataSub.dispose(); ws.close(); term.dispose(); };
   }
 
-  // ---- MCP ----------------------------------------------------------------
+  function extensionsNav() {
+    const tabs = { plugins: 'Plugins', mcp: 'Connectors', skills: 'Skills' };
+    return `<nav class="extensions-nav" aria-label="Extensions">${Object.entries(tabs).map(([id, label]) =>
+      `<button type="button" data-extension="${id}" aria-pressed="${currentDrawer === id}">${label}</button>`
+    ).join('')}</nav>`;
+  }
+  drawerBody.addEventListener('click', (event) => {
+    const target = event.target.closest('[data-extension]')?.dataset.extension;
+    if (target === 'mcp') renderMcpDrawer();
+    if (target === 'plugins') renderPluginsDrawer();
+    if (target === 'skills') renderSkillsDrawer();
+  });
+
+  const connectors = [
+    { name: 'GitHub', url: 'https://api.githubcopilot.com/mcp/', token: 'Personal access token',
+      description: 'Browse repositories, issues and pull requests in read-only mode.' },
+    { name: 'Context7', url: 'https://mcp.context7.com/mcp', token: 'API key (optional)',
+      description: 'Look up library documentation and examples.' },
+    { name: 'Memory', command: 'npx', args: ['-y', '@modelcontextprotocol/server-memory'],
+      description: 'Store and retrieve a local knowledge graph.' },
+    { name: 'Fetch', command: 'uvx', args: ['mcp-server-fetch'],
+      description: 'Read web pages through a local MCP server.' },
+  ];
+
   async function renderMcpDrawer() {
-    if (currentDrawer !== 'mcp') openDrawer('Model Context Protocol (MCP)', 'mcp');
+    openDrawer('Connectors & MCP', 'mcp');
+    const revision = drawerRevision;
+    const refresh = () => { if (revision === drawerRevision) renderMcpDrawer(); };
     let health;
     let servers = [];
     try { [health, servers] = await Promise.all([api.get('/api/system/health?probe=false'), api.get('/api/mcp/servers')]); }
-    catch (error) { drawerBody.innerHTML = `<div class="drawer-card">Could not load MCP status: ${escapeHtml(error.message)}</div>`; return; }
+    catch (error) { if (revision !== drawerRevision) return; drawerBody.innerHTML = `<div class="drawer-card">Could not load MCP status: ${escapeHtml(error.message)}</div>`; return; }
+    if (revision !== drawerRevision) return;
     const builtin = health.mcp?.builtin || [];
     const engine = health.decision_engine?.active || engineName;
     const descriptions = ['Model assignment & zero-hallucination critic', 'Multi-agent state graph & artifact handoff',
       'Native file I/O, process execution & testing'];
     const statusOf = (ok, label) => `<span class="${ok ? 'status-text-ok' : 'status-text-bad'}">${escapeHtml(label || (ok ? 'Active' : 'Unavailable'))}</span>`;
     drawerBody.innerHTML = `<div style="display:flex;flex-direction:column;gap:14px;">
-      <p style="color:var(--text-secondary);font-size:13px;">Connected MCP servers & system tool providers:</p>
+      ${extensionsNav()}
+      <div class="drawer-section-label">Connect a service</div>
+      <div class="drawer-muted">Agents with mcp.call can use connected tools. Local servers download and run code on this computer.</div>
+      <div class="connector-list">${connectors.map((c, i) => {
+        const saved = servers.find((server) => server.name.toLowerCase() === c.name.toLowerCase());
+        return `<details class="drawer-card connector" data-connector="${i}">
+          <summary>${c.name}<span>${saved ? escapeHtml(saved.status) : c.url ? 'Remote' : 'Local'}</span></summary>
+          <p>${c.description}</p><code>${c.url || [c.command, ...c.args].join(' ')}</code>
+          ${saved ? '<p>Manage this connection under Your MCP servers.</p>' : `
+          ${c.token ? `<label>${c.token}<input type="password" class="drawer-input" autocomplete="off" spellcheck="false"></label>` : ''}
+          <button class="chip-btn primary" type="button">${c.url ? 'Connect' : 'Install and connect'}</button>`}
+        </details>`;
+      }).join('')}</div>
+      <details><summary class="drawer-section-label">System tools</summary>
       <div style="display:flex;flex-direction:column;gap:10px;">${builtin.map((b, i) => `
         <div class="drawer-card drawer-row-between"><div><strong>${escapeHtml(i === 0 ? `${engine} Decision & Verifier Engine` : b.name)}</strong>
         <div style="font-size:11.5px;color:var(--text-secondary);">${escapeHtml(i === 2 && b.kind ? `${descriptions[i]} · ${b.kind}${b.local_unsafe_exec && b.kind === 'local' ? ' (no isolation)' : ''}` : descriptions[i] || '')}</div></div>
         ${statusOf(b.ok !== false && b.available !== false, i === 0 ? (b.primary?.mode === 'shadow' ? `Active · ${engine}` : 'Active') : null)}</div>`).join('')}</div>
-      <div class="drawer-section-label">YOUR MCP SERVERS</div>
+      </details>
+      <div class="drawer-section-label">Your MCP servers</div>
       <div style="display:flex;flex-direction:column;gap:10px;" id="mcpServers">${servers.map((s) => `
         <div class="drawer-card" data-id="${escapeHtml(s.id)}"><div class="drawer-row-between"><strong>${escapeHtml(s.name)}</strong>
           <span class="${s.status === 'connected' ? 'status-text-ok' : s.status === 'error' ? 'status-text-bad' : 'status-text-warn'}">${escapeHtml(s.status)}</span></div>
@@ -1857,7 +2044,8 @@ document.addEventListener('DOMContentLoaded', () => {
           ${s.error ? `<div class="status-text-bad" style="font-weight:400">${escapeHtml(s.error)}</div>` : ''}
           <div style="display:flex;gap:6px;margin-top:8px"><label class="drawer-muted" style="display:flex;align-items:center;gap:6px"><input type="checkbox" class="toggle-input" data-act="toggle" ${s.enabled ? 'checked' : ''}> Enabled</label>
           <button class="chip-btn" type="button" data-act="health">Check</button><button class="chip-btn danger" type="button" data-act="delete">Remove</button></div></div>`).join('') || '<div class="drawer-muted">No MCP servers yet.</div>'}</div>
-      <details class="drawer-card"><summary style="cursor:pointer;font-weight:600">Add MCP server</summary>
+      <details class="drawer-card" id="customMcp"><summary>Add custom MCP server</summary>
+        <p class="drawer-muted">Only add trusted servers. Commands run directly on this computer. Use env or headers for secrets.</p>
         <div style="display:flex;flex-direction:column;gap:8px;margin-top:10px">
           <textarea class="drawer-input drawer-textarea" id="mcpJson" rows="9" spellcheck="false"
             placeholder='{"mcpServers": {
@@ -1869,11 +2057,36 @@ document.addEventListener('DOMContentLoaded', () => {
 }}'
             style="min-height:150px"></textarea>
           <div class="drawer-muted" style="font-size:11px;line-height:1.5">Paste a Cursor / Claude&nbsp;Desktop-style JSON config — the full
-            <code>{"mcpServers": {...}}</code> map (multiple servers at once), a single named server, or a bare
-            <code>{"command": ..., "args": [...]}</code> object. Remote servers use <code>{"url": ...}</code> with optional
+            <code>{"mcpServers": {...}}</code> map or a named
+            <code>{"name": ..., "command": ..., "args": [...]}</code> object. Remote servers use <code>{"url": ...}</code> with optional
             <code>"type": "http" | "sse"</code> and <code>"headers"</code>.</div>
           <button class="chip-btn primary" type="button" id="mcpAdd">Add server</button></div></details></div>`;
-    $('mcpAdd').addEventListener('click', async () => {
+    drawerBody.querySelectorAll('[data-connector] button').forEach((button) => {
+      button.addEventListener('click', async () => {
+        const card = button.closest('[data-connector]');
+        const c = connectors[card.dataset.connector];
+        const input = card.querySelector('input');
+        const token = input?.value.trim();
+        if (c.name === 'GitHub' && !token) { input.focus(); showToast('Enter a GitHub token'); return; }
+        const headers = token ? { Authorization: 'Bearer ' + token } : {};
+        if (c.name === 'GitHub') headers['X-MCP-Readonly'] = 'true';
+        const config = c.url ? { transport: 'http', url: c.url, headers }
+          : { transport: 'stdio', command: c.command, args: c.args };
+        if (input) input.value = '';
+        button.disabled = true;
+        button.textContent = 'Connecting…';
+        try {
+          const server = await api.post('/api/mcp/servers', { name: c.name, ...config });
+          showToast(`${server.name} · ${server.status}`);
+          refresh();
+        } catch (error) {
+          button.disabled = false;
+          button.textContent = 'Try again';
+          showToast(error.message);
+        }
+      });
+    });
+    $('mcpAdd').addEventListener('click', async (event) => {
       const raw = $('mcpJson').value.trim();
       if (!raw) { showToast('Paste a JSON config first'); return; }
       let parsed;
@@ -1893,15 +2106,16 @@ document.addEventListener('DOMContentLoaded', () => {
         entries = Object.entries(parsed);
       } else { showToast('Unrecognized format — expected {"mcpServers": {...}}'); return; }
       if (!entries.length) { showToast('No servers found in the JSON'); return; }
+      event.currentTarget.disabled = true;
       const results = [];
       for (const [mapName, cfg] of entries) {
         if (!cfg || typeof cfg !== 'object' || Array.isArray(cfg)) { results.push(`${mapName || 'server'}: skipped (bad config)`); continue; }
         const serverName = String(cfg.name || mapName || '').trim();
         if (!serverName) { results.push('server: skipped (missing name)'); continue; }
-        const body = { name: serverName };
+        const body = { name: serverName, enabled: cfg.enabled !== false && cfg.disabled !== true };
         if (cfg.url) {
           body.url = String(cfg.url);
-          const type = String(cfg.type || '').toLowerCase();
+          const type = String(cfg.transport || cfg.type || '').toLowerCase();
           body.transport = type === 'sse' ? 'sse'
             : (type === 'http' || type === 'streamable-http' || type === 'streamable_http') ? 'http'
             : (/\/sse/i.test(body.url) ? 'sse' : 'http');
@@ -1921,34 +2135,35 @@ document.addEventListener('DOMContentLoaded', () => {
         }
       }
       showToast(results.join(' · '));
-      renderMcpDrawer();
+      refresh();
     });
     drawerBody.querySelectorAll('#mcpServers [data-id]').forEach((card) => {
       const id = card.dataset.id;
       card.querySelector('[data-act="toggle"]').addEventListener('change', async (e) => {
-        try { await api.patch(`/api/mcp/servers/${id}`, { enabled: e.target.checked }); renderMcpDrawer(); } catch (error) { showToast(error.message); }
+        try { await api.patch(`/api/mcp/servers/${id}`, { enabled: e.target.checked }); refresh(); } catch (error) { e.target.checked = !e.target.checked; showToast(error.message); }
       });
       card.querySelector('[data-act="health"]').addEventListener('click', async () => {
         try { const h = await api.get(`/api/mcp/servers/${id}/health`); showToast(h.ok ? `Healthy · ${h.latency_ms} ms` : `Unhealthy: ${h.error || h.status}`); }
         catch (error) { showToast(error.message); }
       });
       card.querySelector('[data-act="delete"]').addEventListener('click', async () => {
-        try { await api.del(`/api/mcp/servers/${id}`); renderMcpDrawer(); } catch (error) { showToast(error.message); }
+        try { await api.del(`/api/mcp/servers/${id}`); refresh(); } catch (error) { showToast(error.message); }
       });
     });
   }
 
   // ---- Plugins ----------------------------------------------------------------
   async function renderPluginsDrawer() {
-    openDrawer('Active Plugins & Modules', 'plugins');
+    openDrawer('Plugins & connectors', 'plugins');
     let plugins;
     try { plugins = await api.get('/api/plugins'); } catch (error) { drawerBody.innerHTML = `<div class="drawer-card">${escapeHtml(error.message)}</div>`; return; }
-    const names = { decision_verification: `${engineName} Anti-Hallucination Protocol` };
-    drawerBody.innerHTML = `<div style="display:flex;flex-direction:column;gap:12px;">${plugins.map((p) => `
-      <div class="drawer-card drawer-row-between"><div><strong>${escapeHtml(names[p.id] ? `${p.name}` : p.name)}</strong>
-        <div style="font-size:11px;color:var(--text-secondary);">${escapeHtml(p.description)}</div>
+    if (currentDrawer !== 'plugins') return;
+    drawerBody.innerHTML = `<div style="display:flex;flex-direction:column;gap:12px;">${extensionsNav()}
+      <div class="drawer-section-label">Agent plugins</div>${plugins.map((p) => `
+      <div class="drawer-card drawer-row-between"><div><strong>${escapeHtml(p.name)}</strong>
+        <div class="drawer-muted">${escapeHtml(p.description)}</div>
         ${p.builtin ? '' : `<div class="drawer-muted">v${escapeHtml(p.version)} · ${escapeHtml(p.source)}${p.error ? ` · <span class="status-text-bad">${escapeHtml(p.error)}</span>` : ''}</div>`}</div>
-        <input type="checkbox" class="toggle-input" data-id="${escapeHtml(p.id)}" ${p.enabled ? 'checked' : ''} /></div>`).join('')}</div>`;
+        <input type="checkbox" class="toggle-input" aria-label="${escapeHtml(p.name)}" ${p.error ? 'disabled' : ''} data-id="${escapeHtml(p.id)}" ${p.enabled ? 'checked' : ''} /></div>`).join('')}</div>`;
     drawerBody.querySelectorAll('input[data-id]').forEach((input) => {
       input.addEventListener('change', async () => {
         try {
@@ -2102,6 +2317,15 @@ document.addEventListener('DOMContentLoaded', () => {
     try { return JSON.parse(localStorage.getItem(ACTIVE_PROJECT_KEY()) || 'null'); } catch (_) { return null; }
   }
 
+  function updateWorkspaceLabel() {
+    const label = $('workspaceLabel');
+    if (!label) return;
+    const id = currentWorkspaceId();
+    label.textContent = id ? projectsCache.find((p) => p.id === id)?.name || 'Project' : 'Open folder';
+  }
+
+  $('workspaceBtn')?.addEventListener('click', () => openFolderPicker(null));
+
   function setActiveProject(project) {
     try {
       if (project) localStorage.setItem(ACTIVE_PROJECT_KEY(), JSON.stringify({ id: project.id, name: project.name }));
@@ -2215,6 +2439,7 @@ document.addEventListener('DOMContentLoaded', () => {
   function renderProjectsSection(conversations) {
     if (conversations) lastSidebarConversations = conversations;
     const items = conversations || lastSidebarConversations;
+    updateWorkspaceLabel();
     const container = $('sidebarProjects');
     if (!container) return;
     container.innerHTML = '';
@@ -2241,7 +2466,7 @@ document.addEventListener('DOMContentLoaded', () => {
     } else {
       const none = document.createElement('div');
       none.className = 'project-chat-empty';
-      none.textContent = 'No projects yet — click + to create one';
+      none.textContent = 'Use + to create a project.';
       container.appendChild(none);
     }
 
@@ -2253,7 +2478,7 @@ document.addEventListener('DOMContentLoaded', () => {
     container.appendChild(chatsLabel);
     const chatsBox = document.createElement('div');
     if (standalone.length) standalone.forEach((c) => chatsBox.appendChild(chatRow(c, true)));
-    else chatsBox.innerHTML = `<div class="conversation-empty"><span>No conversations yet. Start a new task above.</span></div>`;
+    else chatsBox.innerHTML = `<div class="conversation-empty"><span>No conversations yet.</span></div>`;
     container.appendChild(chatsBox);
   }
 
@@ -2421,8 +2646,6 @@ document.addEventListener('DOMContentLoaded', () => {
       const conversation = await api.get(`/api/conversations/${encodeURIComponent(id)}`);
       if (revision !== sessionRevision) return false;
       currentMode = conversation.mode === 'general' ? 'research' : conversation.mode || 'chat';
-      modeDropdownItems.forEach((item) => item.classList.toggle('active', item.dataset.mode === currentMode));
-      if (modeDropdownLabel) modeDropdownLabel.textContent = currentMode.charAt(0).toUpperCase() + currentMode.slice(1);
       applyModeSurface();
       activeConversationTitle = conversation.title || 'Untitled conversation';
       conversationProjectId = conversation.project_id || null;
@@ -2437,15 +2660,15 @@ document.addEventListener('DOMContentLoaded', () => {
         else if (message.role === 'assistant' && !unfinishedIds.has(message.run_id)) {
           const run = runById.get(message.run_id);
           const bubble = renderAssistantBubble(message.content, {
-            sources: run?.meta?.sources || [],
-            retry: run ? () => runAgentTask(run.task || '', run.attachments || []) : null,
+            run, sources: run?.meta?.sources || [],
+            retry: run ? () => retryRun(run) : null,
           });
           streamContainer.appendChild(bubble);
         }
       });
       if (!messages.length && !unfinished.length) streamContainer.innerHTML = '<div class="conversation-empty"><strong>This conversation is ready</strong><span>Send a message to pick up where you left off.</span></div>';
       unfinished.forEach((run) => {
-        const view = new RunView(run.id, `IDE Agent (${currentMode.toUpperCase()}) · Live run`,
+        const view = new RunView(run.id, `Jevora · ${modeDropdownLabel?.textContent || currentMode}`,
           { minimal: currentMode === 'chat' });
         streamContainer.appendChild(view.el);
         view.setStatus(run.status);
@@ -2611,52 +2834,93 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   // ---- Skills (SKILL.md packages the agent loads with use_skill) ------------
-  async function renderSkillsDrawer() {
-    if (currentDrawer !== 'skills') openDrawer('Skills', 'skills');
-    drawerBody.innerHTML = '<div class="drawer-muted">Loading skills…</div>';
-    let data;
-    try { data = await api.get('/api/skills'); }
-    catch (error) { drawerBody.innerHTML = `<div class="drawer-card">Could not load skills: ${escapeHtml(error.message)}</div>`; return; }
-    const skills = data.skills || [];
+  function applySkill(name) {
+    if (activeTab === 'agent' || (selectedAgent && !selectedAgent.config?.tool_permissions?.includes('skills.use'))) {
+      showToast('Choose an agent with the skills.use permission');
+      return false;
+    }
+    const draft = agentInput.value;
+    const command = draft.match(/^\s*\/\S+\s*/)?.[0] || '';
+    if (['/run', '/test'].includes(command.trim().toLowerCase())) {
+      showToast('This command takes literal arguments. Choose an agent task to apply a skill.');
+      return false;
+    }
+    const prefix = 'Use the ' + name + ' skill. ';
+    const body = draft.slice(command.length);
+    if (!body.startsWith(prefix)) agentInput.value = (command ? command.trim() + ' ' : '') + prefix + body;
+    return true;
+  }
 
-    const card = (s) => `
-      <div class="drawer-card">
-        <div class="drawer-row-between"><strong>${escapeHtml(s.name)}</strong>
-          <span class="skill-source ${s.source === 'project' ? 'project' : ''}">${escapeHtml(s.source)}</span></div>
-        <div class="drawer-muted">${escapeHtml(s.description || 'No description')}</div>
-        <div class="drawer-muted" style="word-break:break-all;font-size:10.5px">${escapeHtml(s.path)}</div>
-      </div>`;
-    drawerBody.innerHTML = `
-      <div style="display:flex;flex-direction:column;gap:12px;">
-        <div class="drawer-card">
-          <div class="drawer-section-label">HOW SKILLS WORK</div>
-          <div class="drawer-muted">When a task matches a skill, the agent calls <strong>use_skill</strong> and follows
-          the skill's instructions — including helper scripts next to SKILL.md. Grant the
-          <strong>skills.use</strong> permission in an agent's settings.</div>
+  async function renderSkillsDrawer() {
+    openDrawer('Skills', 'skills');
+    const workspace = currentWorkspaceId();
+    let data;
+    try { data = await api.get('/api/skills' + (workspace ? '?workspace=' + encodeURIComponent(workspace) : '')); }
+    catch (error) {
+      if (currentDrawer === 'skills') drawerBody.innerHTML = extensionsNav() + `<p>${escapeHtml(error.message)}</p>`;
+      return;
+    }
+    if (currentDrawer !== 'skills') return;
+    const skills = data.skills || [];
+    drawerBody.innerHTML = `<div class="extension-stack">
+      ${extensionsNav()}
+      <div class="drawer-row-between"><strong>${skills.length} available skills</strong>
+        <button class="chip-btn" type="button" id="skillsRefresh">Refresh</button></div>
+      <details class="drawer-card skill-folders"><summary>Skill folders</summary>
+        <p>Use one folder per skill with a SKILL.md file. Project skills override global and built-in skills of the same name.</p>
+        <p>Project<br><code>${escapeHtml(data.project_dir)}</code></p>
+        <p>Global<br><code>${escapeHtml(data.global_dir)}</code></p>
+        ${data.extra_dir ? `<p>Shared ${data.extra_available ? '' : '· folder unavailable'}<br><code>${escapeHtml(data.extra_dir)}</code></p>` : ''}
+        <div class="skill-actions">
+          <button class="chip-btn" type="button" id="skillsOpenBtn">${window.jevora?.openPath ? 'Open global folder' : 'Copy global path'}</button>
+          ${data.can_link && window.jevora?.skillsFolder ? `<button class="chip-btn" type="button" id="skillsLink">Choose shared folder</button>
+          <button class="chip-btn" type="button" id="skillsReset">Use default</button>` : ''}
         </div>
-        <div>
-          <div class="drawer-section-label">INSTALLED SKILLS</div>
-          <div style="display:flex;flex-direction:column;gap:10px;margin-top:6px;">
-            ${skills.map(card).join('') || '<div class="drawer-muted">No skills installed yet.</div>'}
-          </div>
-        </div>
-        <div class="drawer-card">
-          <div class="drawer-section-label">INSTALL A SKILL</div>
-          <div class="drawer-muted">Create a folder with a SKILL.md file:</div>
-          <div class="drawer-muted" style="font-family:var(--font-mono);font-size:11px;margin-top:6px;word-break:break-all">
-            ${escapeHtml('.jevora/skills/<name>/SKILL.md')} — project<br>
-            ${escapeHtml(data.global_dir + '\\<name>\\SKILL.md')} — global</div>
-          <div class="drawer-muted" style="margin-top:6px">SKILL.md starts with frontmatter:</div>
-          <pre style="margin:6px 0 0;font-size:11px;color:var(--text-secondary);white-space:pre-wrap;">---\nname: my-skill\ndescription: What it does and when to use it\n---\nInstructions for the agent…</pre>
-          <button class="chip-btn" type="button" id="skillsOpenBtn" style="margin-top:8px">Open global skills folder</button>
-        </div>
-      </div>`;
-    $('skillsOpenBtn').addEventListener('click', async () => {
-      if (window.jevora?.openPath) {
-        const result = await window.jevora.openPath(data.global_dir);
-        if (result && result.ok === false && result.message) showToast(result.message);
-      } else showToast(data.global_dir);
+      </details>
+      <input class="drawer-input" type="search" aria-label="Find a skill" placeholder="Find a skill…" id="skillsFilter">
+      <div id="skillsList" class="extension-stack"></div>
+    </div>`;
+    const list = $('skillsList');
+    const filter = $('skillsFilter');
+    function render() {
+      const query = filter.value.trim().toLowerCase();
+      list.innerHTML = ['project', 'builtin', 'global'].map((source) => {
+        const group = skills.filter((s) => s.source === source && (s.name + ' ' + s.description).toLowerCase().includes(query));
+        if (!group.length) return '';
+        const label = source === 'builtin' ? 'Built-in' : source;
+        return `<div class="drawer-section-label">${label} · ${group.length}</div>` + group.map((s) => `
+          <div class="drawer-card skill-card">
+            <div class="drawer-row-between"><strong title="${escapeHtml(s.path)}">${escapeHtml(s.name)}</strong>
+            <button class="chip-btn" type="button" data-skill="${escapeHtml(s.name)}">Use</button></div>
+            <div class="drawer-muted">${escapeHtml(s.description || 'No description')}</div>
+          </div>`).join('');
+      }).join('') || '<p class="drawer-muted">No matching skills</p>';
+    }
+    filter.addEventListener('input', render);
+    render();
+    list.addEventListener('click', (event) => {
+      const name = event.target.closest('[data-skill]')?.dataset.skill;
+      if (!name) return;
+      if (workspace !== currentWorkspaceId()) { renderSkillsDrawer(); return; }
+      if (conversationLoading || !applySkill(name)) return;
+      closeDrawer();
+      returnToConversation();
+      agentInput.dispatchEvent(new Event('input'));
+      agentInput.focus();
     });
+    $('skillsRefresh').addEventListener('click', renderSkillsDrawer);
+    $('skillsOpenBtn').addEventListener('click', async () => {
+      if (!window.jevora?.openPath) { await copyText(data.global_dir); return; }
+      const result = await window.jevora.openPath(data.global_dir);
+      if (result?.ok === false) showToast(result.message);
+    });
+    for (const id of ['skillsLink', 'skillsReset']) {
+      $(id)?.addEventListener('click', async () => {
+        try {
+          if (await window.jevora.skillsFolder(id === 'skillsReset') && currentDrawer === 'skills') renderSkillsDrawer();
+        } catch (error) { showToast(error.message); }
+      });
+    }
   }
 
   // ---- Obsidian vault browser (PRD §3.6) -----------------------------------
@@ -2751,7 +3015,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const label = $('agentCountLabel');
     const total = (status.agents_running || 0) + (status.subagents_running || 0);
     if (badge) { badge.textContent = String(total); badge.classList.toggle('busy', total > 0); }
-    if (label) label.textContent = `${status.agents_running || 0} agent${status.agents_running === 1 ? '' : 's'} / ${status.subagents_running || 0} subagent${status.subagents_running === 1 ? '' : 's'} running`;
+    if (label) label.textContent = total ? 'running' : '';
     if (status.vms !== undefined) {
       const vmLabel = $('vmPillLabel');
       if (vmLabel) vmLabel.textContent = `VMs · ${status.vms}`;
@@ -2986,7 +3250,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const label = document.createElement('div');
     label.className = 'model-pop-section-label';
     label.dataset.catalog = '1';
-    label.textContent = 'MORE PROVIDERS';
+    label.textContent = 'More providers';
     label.style.marginTop = '10px';
     list.appendChild(label);
     PROVIDER_CATALOG.forEach((entry) => {

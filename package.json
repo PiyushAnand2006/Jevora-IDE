@@ -1,8 +1,8 @@
 {
   "name": "jevora-ide",
-  "productName": "Jevora IDE",
-  "version": "0.5.10",
-  "description": "Jevora IDE desktop shell — agent-native IDE backend (FastAPI) wrapped in Electron, with auto-update via GitHub releases",
+  "productName": "Jevora",
+  "version": "0.5.11",
+  "description": "Jevora desktop shell — agent-native IDE backend (FastAPI) wrapped in Electron, with auto-update via GitHub releases",
   "main": "electron/main.js",
   "private": true,
   "author": "Piyush Anand",
@@ -17,7 +17,7 @@
   },
   "build": {
     "appId": "com.piyyushanand.jevora",
-    "productName": "Jevora IDE",
+    "productName": "Jevora",
     "directories": {
       "output": "release",
       "buildResources": "build"
@@ -80,11 +80,11 @@
       "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
-      "shortcutName": "Jevora IDE",
-      "artifactName": "Jevora-IDE-Setup-${version}.${ext}"
+      "shortcutName": "Jevora",
+      "artifactName": "Jevora-Setup-${version}.${ext}"
     },
     "portable": {
-      "artifactName": "Jevora-IDE-Portable-${version}.${ext}"
+      "artifactName": "Jevora-Portable-${version}.${ext}"
     },
     "publish": {
       "provider": "github",

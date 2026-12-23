@@ -287,3 +287,12 @@ async def test_greeting_prefix_does_not_hide_a_real_web_request(
     assert [item["title"] for item in run["meta"]["sources"]] == ["Python docs"]
     search.assert_awaited_once_with(prompt, 5)
     local_index.assert_not_awaited()
+
+
+async def test_history_preserves_retry_inputs(harness: AppHarness, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(harness.ctx.executor, "submit", lambda *args: None)
+    response = await harness.client.post("/api/runs", json={"text": "/review changes", "attachments": ["image"]})
+    run = response.json()
+    history = await harness.client.get("/api/conversations/" + run["conversation_id"])
+    saved = history.json()["runs"][0]
+    assert (saved["command"], saved["task"], saved["attachments"]) == ("/review", "changes", ["image"])

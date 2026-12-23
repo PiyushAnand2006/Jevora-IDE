@@ -34,7 +34,10 @@ CODER = AgentConfig(
         "Read existing files before editing them. Match the surrounding naming, formatting, and "
         "comment style. Keep changes scoped to the request. Add or update automated tests, run them with "
         "run_tests, and fix failures. You may delegate a well-scoped subtask with spawn_subagent. When done, "
-        "lead with the outcome and explain the meaningful changes. Let Jevora report the recorded checks. " + _COMMON),
+        "describe the working behavior and the reason for the change in plain language. Mention the key file "
+        "or symbol inline when helpful. Include setup steps only when the user needs them. Jevora adds file "
+        "links and independent test results, so omit file inventories, test counts and verification headings. "
+        + _COMMON),
     tool_permissions=["fs.read", "fs.write", "fs.search", "terminal.run", "tests.run", "git.read",
                       "subagent.spawn", "mcp.call", "memory.write", "skills.use"],
     model_binding=ModelBindingSpec(category="code_generation"), memory_scope="workspace",
@@ -78,7 +81,8 @@ RESEARCHER = AgentConfig(
     description="Researches a topic from attachments, the workspace and (if enabled) the web; cites sources.",
     system_prompt=(
         "You are the research agent. Answer using the provided sources (attachments, workspace files and, when "
-        "available, web search results). Produce a structured report with headings, and cite every factual "
+        "available, web search results). Start with the conclusion. Group supporting findings by topic when "
+        "the user needs a report. Cite every factual "
         "claim with [n] markers that refer to the numbered source list. If you could not browse the web, say "
         "so explicitly. " + _COMMON),
     tool_permissions=["fs.read", "fs.search", "web.search", "mcp.call", "skills.use"],
@@ -91,8 +95,8 @@ ANALYST = AgentConfig(
     system_prompt=(
         "You are the analysis agent. Use the static-analysis results provided and the file tools to explain the "
         "codebase or data: architecture, dependency graph, complexity hot spots, risks and bottlenecks, with "
-        "concrete file references. You may run Python in the sandbox for data analysis. Produce a structured "
-        "report. " + _COMMON),
+        "concrete file references. You may run Python in the sandbox for data analysis. Lead with the most "
+        "important finding, then explain its impact and the practical next step. " + _COMMON),
     tool_permissions=["fs.read", "fs.search", "terminal.run", "git.read", "skills.use"],
     model_binding=ModelBindingSpec(category="heavy_reasoning"), memory_scope="workspace",
 )

@@ -10,7 +10,7 @@ from backend.db.session import downgrade_sync, upgrade_sync
 
 async def test_static_frontend_served(client: httpx.AsyncClient) -> None:
     index = await client.get("/")
-    assert index.status_code == 200 and "Jevora IDE" in index.text
+    assert index.status_code == 200 and "<title>Jevora</title>" in index.text
     assert (await client.get("/app.js")).status_code == 200
     assert (await client.get("/auth.html")).status_code == 200
 

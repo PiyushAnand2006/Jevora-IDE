@@ -26,7 +26,7 @@ class Settings(BaseSettings):
     )
 
     # ---- general -----------------------------------------------------------
-    app_name: str = "Jevora IDE"
+    app_name: str = "Jevora"
     environment: Literal["development", "production", "test"] = "development"
     log_level: str = "INFO"
     log_json: bool = True
@@ -41,6 +41,7 @@ class Settings(BaseSettings):
     workspace_root: Path = PROJECT_ROOT / "workspace"
     vault_path: Path | None = None
     plugins_dir: Path | None = None
+    global_skills_dir: Path | None = None
     cors_origins: list[str] = Field(
         default_factory=lambda: ["http://localhost:8000", "http://127.0.0.1:8000"]
     )
@@ -74,7 +75,7 @@ class Settings(BaseSettings):
     smtp_use_tls: bool = True
     smtp_use_ssl: bool = False
     smtp_from_email: str = "no-reply@jevora.local"
-    smtp_from_name: str = "Jevora IDE"
+    smtp_from_name: str = "Jevora"
     password_reset_otp_ttl_minutes: int = 10
     password_reset_max_attempts: int = 5
 
@@ -176,7 +177,7 @@ class Settings(BaseSettings):
     def _absolute(cls, value: Path) -> Path:
         return value.expanduser().resolve()
 
-    @field_validator("vault_path", "plugins_dir", mode="after")
+    @field_validator("vault_path", "plugins_dir", "global_skills_dir", mode="after")
     @classmethod
     def _absolute_optional(cls, value: Path | None) -> Path | None:
         return value.expanduser().resolve() if value is not None else None

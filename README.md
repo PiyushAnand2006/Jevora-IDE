@@ -1,4 +1,4 @@
-# Jevora IDE
+# Jevora
 
 An agent-native, local-first IDE: a pool of dynamically created agents
 (plan → code → test → verify) coordinated by a LangGraph orchestrator and
@@ -49,7 +49,7 @@ desktop app with auto-update.
 
 ## Download (Windows)
 
-Grab `Jevora-IDE-Setup-<version>.exe` from
+Grab `Jevora-Setup-<version>.exe` from
 [GitHub Releases](https://github.com/PiyushAnand2006/Jevora-IDE/releases),
 install, and launch from the desktop icon. The installer bundles the backend,
 the UI, and a headless Chromium for browser control. The window can launch

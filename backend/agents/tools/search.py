@@ -114,7 +114,7 @@ class WebSearchService:
             if ip.is_private or ip.is_reserved or ip.is_loopback or ip.is_link_local or ip.is_multicast:
                 raise WebSearchUnavailable("search host resolved to a non-public address; refusing to connect")
         response = await self.client.post(url, timeout=20, data={"q": query, "kl": "wt-wt"},
-                                          headers={"User-Agent": "Mozilla/5.0 (Jevora IDE web-search)"})
+                                          headers={"User-Agent": "Mozilla/5.0 (Jevora web-search)"})
         response.raise_for_status()
         html = response.text
         results: list[SearchResult] = []

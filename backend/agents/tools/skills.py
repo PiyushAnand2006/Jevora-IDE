@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
-from backend.agents.skills import discover_skills, read_skill
+from backend.agents.skills import installed_skills, read_skill
 from backend.agents.tools.base import Tool, ToolContext, ToolResult, schema
 
 
@@ -18,16 +19,32 @@ class UseSkill(Tool):
                         ["name"])
 
     async def run(self, ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
-        skills = discover_skills(ctx.workspace, ctx.app.settings.data_dir / "skills")
+        cache = getattr(ctx.extras.get("run_context"), "skill_cache", None)
+        skills = await asyncio.to_thread(installed_skills, ctx.workspace, ctx.app.settings, cache)
         wanted = str(args["name"]).strip().lower().replace(" ", "-")
         match = next((s for s in skills if s.name == wanted), None)
         if match is None:
             installed = ", ".join(s.name for s in skills) or "none"
             return ToolResult(ok=False,
                               content=f"error: no skill named '{wanted}' is installed (installed: {installed})")
-        content = read_skill(match, str(args.get("args") or "") or None)
+        content = await asyncio.to_thread(read_skill, match, str(args.get("args") or "") or None)
         ctx.emit("skill.used", {"name": match.name, "source": match.source})
         return ToolResult(content=content[:24_500])
 
 
-SKILL_TOOLS: list[Tool] = [UseSkill()]
+class ListSkills(Tool):
+    name = "list_skills"
+    description = "Find installed skills by name or description. Load a match with use_skill."
+    permission = "skills.use"
+    parameters = schema({"query": {"type": "string", "description": "Optional keyword"}})
+
+    async def run(self, ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
+        cache = getattr(ctx.extras.get("run_context"), "skill_cache", None)
+        skills = await asyncio.to_thread(installed_skills, ctx.workspace, ctx.app.settings, cache)
+        query = str(args.get("query") or "").strip().casefold()
+        matches = [f"{s.name} ({s.source}) — {s.description}" for s in skills
+                   if query in f"{s.name} {s.description}".casefold()]
+        return ToolResult(content="\n".join(matches)[:24000] or "No matching skills.")
+
+
+SKILL_TOOLS: list[Tool] = [ListSkills(), UseSkill()]

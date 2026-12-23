@@ -1,6 +1,6 @@
 /**
- * Jevora IDE — workspace panels (Library, Scheduled, Projects), run timeline,
- * diff viewer, Monaco editor, MCP catalog, agent export/import, decision labels.
+ * Jevora — workspace panels (Library, Scheduled, Projects), run timeline,
+ * diff viewer, Monaco editor, agent export/import, decision labels.
  *
  * Loaded after app.js; reuses the global `api` helper and `$` from app.js.
  * Everything degrades gracefully when endpoints are unavailable.
@@ -318,43 +318,6 @@
     });
   };
 
-  /* ================= MCP catalog ================= */
-
-  const MCP_CATALOG = [
-    { id: "filesystem", name: "Filesystem", command: "npx", args: ["-y", "@modelcontextprotocol/server-filesystem", "."],
-      description: "Read/write files in the workspace via the Model Context Protocol." },
-    { id: "github", name: "GitHub", command: "npx", args: ["-y", "@modelcontextprotocol/server-github"],
-      description: "Repos, issues and pull requests via the GitHub API (needs a token env)." },
-    { id: "fetch", name: "Fetch", command: "uvx", args: ["mcp-server-fetch"],
-      description: "Fetch and parse web pages for the agent." },
-    { id: "memory", name: "Memory", command: "npx", args: ["-y", "@modelcontextprotocol/server-memory"],
-      description: "Persistent knowledge-graph memory for the agent." },
-  ];
-
-  async function openMcpCatalog() {
-    openModal("MCP catalog — one-click servers", async (body) => {
-      MCP_CATALOG.forEach((srv) => {
-        const card = el("div", "jv-card");
-        card.appendChild(el("div", "jv-card-title", srv.name));
-        card.appendChild(el("div", "jv-muted", srv.description));
-        card.appendChild(el("div", "jv-muted jv-code", srv.command + " " + srv.args.join(" ")));
-        const row = el("div", "jv-row");
-        const add = el("button", "jv-btn", "Add server");
-        add.addEventListener("click", async () => {
-          try {
-            await tryApi("POST", "/api/mcp", { id: srv.id, name: srv.name, command: srv.command, args: srv.args });
-            toast(`${srv.name} MCP server added`);
-          } catch (e) { toast("Add failed: " + e.message); }
-        });
-        row.appendChild(add);
-        card.appendChild(row);
-        body.appendChild(card);
-      });
-      body.appendChild(el("div", "jv-muted",
-        "Servers are stored per user and started when enabled. Requires npx (Node.js) or uvx on the host."));
-    });
-  }
-
   /* ================= Agent export / import ================= */
 
   function downloadJson(name, data) {
@@ -409,14 +372,6 @@
     bindNavButton("Scheduled", openScheduled);
     // "Projects" lives in the sidebar rendered by app.js (project folders with
     // their chats nested underneath); no modal binding here.
-    // MCP catalog button inside the Context & Tools panel
-    document.querySelectorAll(".ctx-row").forEach((row) => {
-      if (row.textContent.includes("MCP")) {
-        const btn = el("button", "jv-btn jv-btn-secondary", "Browse MCP catalog");
-        btn.addEventListener("click", openMcpCatalog);
-        row.appendChild(btn);
-      }
-    });
     // agent import lives in the Agent tab (app.js adds an Import button next to
     // export on each agent card); nothing to wire here
   }

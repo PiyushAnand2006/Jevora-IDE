@@ -9,7 +9,8 @@ import yaml
 
 folder, version = Path(sys.argv[1]), sys.argv[2]
 feed = yaml.safe_load((folder / "latest.yml").read_text(encoding="utf-8"))
-installer = folder / f"Jevora-IDE-Setup-{version}.exe"
+product = "Jevora-IDE" if "--legacy" in sys.argv[3:] else "Jevora"
+installer = folder / f"{product}-Setup-{version}.exe"
 with installer.open("rb") as handle:
     digest = base64.b64encode(hashlib.file_digest(handle, "sha512").digest()).decode("ascii")
 if feed["version"] != version or feed["path"] != installer.name or feed["sha512"] != digest:

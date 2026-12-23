@@ -31,9 +31,9 @@ class EmailService:
     outbox: list[EmailOutboxMessage] = field(default_factory=list)
 
     async def send_password_reset_otp(self, recipient: str, otp: str, ttl_minutes: int) -> None:
-        subject = "Your Jevora IDE password reset code"
+        subject = "Your Jevora password reset code"
         body = (
-            "We received a request to reset your Jevora IDE password.\n\n"
+            "We received a request to reset your Jevora password.\n\n"
             f"Your one-time verification code is: {otp}\n\n"
             f"This code expires in {ttl_minutes} minutes. If you did not request this, you can ignore this email."
         )

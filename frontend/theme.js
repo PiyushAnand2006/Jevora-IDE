@@ -1,5 +1,5 @@
 /* ==========================================================================
-   Jevora IDE — Theme engine + picker
+   Jevora — Theme engine + picker
    Works with the data-theme system in styles.css. The theme is applied
    before first paint by the inline bootstrap in index.html; this file owns
    every runtime change:
@@ -14,8 +14,8 @@
 
   var THEMES = [
     {
-      id: "cursor-dark", label: "Cursor Dark", hint: "VS Code-style", meta: "#1E1E1E",
-      palette: { bg: "#1E1E1E", side: "#181818", accent: "#3794FF", text: "#D4D4D4" }
+      id: "cursor-dark", label: "Cursor Dark", hint: "VS Code-style", meta: "#202020",
+      palette: { bg: "#202020", side: "#191919", accent: "#F4F4F4", text: "#ECECEC" }
     },
     {
       id: "jetbrains-dark", label: "JetBrains Dark", hint: "New UI", meta: "#1E1F22",
@@ -27,7 +27,7 @@
     },
     {
       id: "github-light", label: "GitHub Light", hint: "Industry light", meta: "#FFFFFF",
-      palette: { bg: "#FFFFFF", side: "#F6F8FA", accent: "#0969DA", text: "#1F2328" }
+      palette: { bg: "#FFFFFF", side: "#F9F9F9", accent: "#0969DA", text: "#1F2328" }
     }
   ];
 

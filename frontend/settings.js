@@ -1,5 +1,5 @@
 /**
- * Jevora IDE — settings & governance UI.
+ * Jevora — settings & governance UI.
  *
  * Opened from the profile chip: a Settings modal with three tabs —
  *   1. Usage & cost: token/cost dashboard (per-day bars, per-model table).
@@ -405,7 +405,7 @@
     ".jv-tabs{display:flex;gap:6px;margin-bottom:12px}" +
     ".jv-tab{border:1px solid var(--border-card,#e6e6ee);background:var(--bg-surface,#fff);border-radius:999px;padding:6px 14px;" +
     "font:600 12px system-ui,sans-serif;color:var(--text-secondary,#4b5563);cursor:pointer}" +
-    ".jv-tab.active{background:var(--accent,#3794FF);border-color:var(--accent,#3794FF);color:#fff}" +
+    ".jv-tab.active{background:var(--accent,#3794FF);border-color:var(--accent,#3794FF);color:var(--text-inverse,#fff)}" +
     ".jv-settings-content{min-height:200px}" +
     ".jv-ok-text{color:var(--success-fg,#047857);font:600 12px system-ui,sans-serif;align-self:center}" +
     ".jv-usage-totals{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin-bottom:12px}" +

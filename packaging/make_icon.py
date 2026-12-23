@@ -1,4 +1,4 @@
-"""Generate the Jevora IDE application icons (build/icon.ico + build/icon.png).
+"""Generate the Jevora application icons (build/icon.ico + build/icon.png).
 
 Renders the ORIGINAL "Jevora J + network nodes" logo — the same inline SVG that
 ships in ``frontend/auth.html`` — so the desktop icon matches the product's own

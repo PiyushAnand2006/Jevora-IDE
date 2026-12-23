@@ -58,59 +58,50 @@ def _final_status(state: GraphState) -> str:
     return "failed"
 
 
-def _footer(state: GraphState, evidence: Evidence, diff_stats: dict[str, Any]) -> str:
+def _checks(evidence: Evidence) -> str:
+    """Only report checks recorded by tools, including incomplete runs."""
     lines: list[str] = []
-    verification = state.get("verification") or {}
-    if verification:
-        lines.append(f"Decision engine: {verification.get('choice')} ({float(verification.get('confidence', 0)):.0%}, "
-                     f"{verification.get('engine')}) — {verification.get('reason', '')}".rstrip(" —"))
     tests = evidence.latest("test_result")
     if tests is not None:
-        lines.append(f"Tests: {tests.passed} passed, {tests.failed} failed, {tests.errors} errors "
-                     f"(`{tests.command}`)")
+        if tests.timed_out:
+            lines.append("The test run timed out.")
+        elif tests.exit_code is None:
+            lines.append("The test run did not finish.")
+        elif tests.exit_code != 0:
+            lines.append(f"The test command exited with code {tests.exit_code}.")
+        if tests.failed or tests.errors or tests.skipped:
+            counts = [f"{tests.passed} passed"]
+            if tests.failed:
+                counts.append(f"{tests.failed} failed")
+            if tests.errors:
+                counts.append(f"{tests.errors} error" + ("s" if tests.errors != 1 else ""))
+            if tests.skipped:
+                counts.append(f"{tests.skipped} skipped")
+            lines.append("Tests: " + ", ".join(counts) + ".")
+        elif tests.passed:
+            lines.append(f"{tests.passed} test{'s' if tests.passed != 1 else ''} passed.")
+        elif not lines:
+            lines.append("The test command reported no results.")
     screen = evidence.latest("screenshot")
     if screen is not None:
-        ok = sum(1 for a in screen.assertions if a.passed)
-        lines.append(f"Screen test: {ok}/{len(screen.assertions)} assertions passed, "
-                     f"{len(screen.screenshots)} screenshots")
-    if diff_stats.get("files_changed"):
-        files = ", ".join(diff_stats["files"][:12]) + (" …" if len(diff_stats["files"]) > 12 else "")
-        lines.append(f"Files changed ({diff_stats['files_changed']}, +{diff_stats['additions']}/"
-                     f"-{diff_stats['deletions']}): {files}")
-    if state.get("iteration"):
-        lines.append(f"Iterations: {state.get('iteration')}")
-    escalation = state.get("escalation") or {}
-    if escalation.get("choice") == "accept":
-        lines.append("Result accepted by the user after escalation.")
-    return "\n".join(lines)
+        ok = sum(1 for assertion in screen.assertions if assertion.passed)
+        if screen.assertions:
+            lines.append(f"Screen test: {ok}/{len(screen.assertions)} assertions passed.")
+        else:
+            lines.append("The screen test recorded no assertions.")
+    return " ".join(lines)
 
 
-def _build_output(state: GraphState, status: str, body: str,
-                  evidence: Evidence, stats: dict[str, Any]) -> str:
+def _build_output(state: GraphState, status: str, body: str, evidence: Evidence, stats: dict[str, Any]) -> str:
     if status == "failed":
         reason = state.get("error") or state.get("worker_error") or (state.get("verification") or {}).get("reason")
         body = f"Run failed: {reason}" if reason else "Run failed."
     elif (state.get("escalation") or {}).get("choice") == "accept":
         body = "Result accepted by the user after escalation."
-    sections = [body] if body else []
-    files = stats.get("files") or []
-    if files:
-        paths = ", ".join(f"`{path}`" for path in files[:12])
-        if len(files) > 12:
-            paths += f", and {len(files) - 12} more"
-        sections.append(f"**Changed files**\n\n{paths}")
-    checks: list[str] = []
-    tests = evidence.latest("test_result")
-    if tests is not None:
-        outcome = "timed out" if tests.timed_out else f"exit code {tests.exit_code}"
-        counts = f"{tests.passed} passed, {tests.failed} failed, {tests.errors} errors"
-        checks.append(f"- `{tests.command}` — {outcome}. {counts}.")
-    screen = evidence.latest("screenshot")
-    if screen is not None:
-        ok = sum(1 for assertion in screen.assertions if assertion.passed)
-        checks.append(f"- Screen test — {ok}/{len(screen.assertions)} assertions passed.")
-    sections.append("**Verification**\n\n" + ("\n".join(checks) if checks else "No test results recorded."))
-    return "\n\n".join(sections)
+    checks = _checks(evidence)
+    if not checks and (stats.get("files_changed") or state.get("requires_tests")):
+        checks = "No test results were recorded."
+    return "\n\n".join(part for part in (body, checks) if part)
 
 
 async def finalize(o: Orchestrator, state: GraphState) -> dict[str, Any]:
@@ -159,20 +150,20 @@ async def finalize(o: Orchestrator, state: GraphState) -> dict[str, Any]:
                 body += sources_footer(state.get("sources") or [])
         if state.get("report_path"):
             body += f"\n\nFull report saved to `{state['report_path']}`."
-        footer = _footer({**state, "verification": verification}, evidence, stats)
-        output = f"{body}\n\n---\n{footer}" if footer and state["mode"] != "chat" else body
+        checks = _checks(evidence) if state["mode"] != "chat" else ""
+        output = f"{body}\n\n{checks}" if checks else body
         if status == "failed" and state.get("error"):
             output = f"{output}\n\nRun failed: {state['error']}"
         elif status == "failed" and state.get("worker_error"):
             output = f"{output}\n\nRun failed: {state['worker_error']}"
     await _save_conversation(o, state, output)
-    if status == "done" and state.get("mode") == "build" and o.app.settings.auto_commit:
+    if (status == "done" and state.get("mode") == "build" and o.app.settings.auto_commit
+            and rc.extras.get("allow_commit")):
         # Leave verified work as a commit on the current branch (Codex/ZCode style).
         try:
             commit = await commit_run_changes(
                 rc.workspace, task=state["task"], run_id=rc.run_id,
-                files=list(stats.get("files") or [])[:200],
-                deleted=list(stats.get("deleted_files") or [])[:200])
+                files=stats["files"], deleted=stats["deleted_files"])
             if commit:
                 rc.recorder.emit("git.committed", commit)
         except Exception:  # best-effort; never fail the run over a commit
@@ -181,7 +172,12 @@ async def finalize(o: Orchestrator, state: GraphState) -> dict[str, Any]:
         run = await session.get(Run, rc.run_id)
         if run is not None:
             meta = dict(run.meta or {})
+            tests = evidence.latest("test_result")
+            if tests is not None:
+                meta["test_command"] = tests.command
             if stats.get("files_changed"):
+                meta["changed_files"] = stats["files"][:20]
+                meta["deleted_files"] = stats["deleted_files"][:10]
                 meta["revert_manifest"] = revert_manifest
                 meta["revert_skipped"] = sorted(set(stats["files"]) - revert_manifest.keys())
             if state.get("sources"):

@@ -1,5 +1,5 @@
 /**
- * Jevora IDE — Electron shell integration (optional at runtime).
+ * Jevora — Electron shell integration (optional at runtime).
  *
  * Loaded last from index.html. When the app runs inside the Jevora desktop
  * shell, `window.jevora` is injected by the preload bridge; in a plain
@@ -30,10 +30,10 @@
     banner.setAttribute("role", "status");
     var label = el("span", "jevora-update-label");
     var actions = el("span", "jevora-update-actions");
-    var install = el("button", "jevora-update-btn");
+    var install = el("button", "jevora-update-btn chip-btn primary");
     install.textContent = "Restart to update";
     install.addEventListener("click", function () { shell.updater.install(); });
-    var releases = el("button", "jevora-update-btn jevora-update-btn-secondary");
+    var releases = el("button", "jevora-update-btn jevora-update-btn-secondary chip-btn");
     releases.textContent = "Get it from GitHub";
     releases.addEventListener("click", function () { shell.updater.openReleases(); });
     actions.appendChild(install);
@@ -129,10 +129,6 @@
     "box-shadow:0 8px 24px rgba(0,0,0,.35)}" +
     ".jevora-update-banner.visible{display:flex}" +
     ".jevora-update-actions{display:flex;gap:8px}" +
-    ".jevora-update-btn{border:0;border-radius:8px;padding:6px 12px;cursor:pointer;" +
-    "background:var(--accent,#3794FF);color:#fff;font:600 12px system-ui,sans-serif}" +
-    ".jevora-update-btn:hover{background:var(--accent-hover,#2A83E8)}" +
-    ".jevora-update-btn-secondary{background:var(--accent-active,#1E78DC)}" +
     ".jevora-backend-pill{position:fixed;bottom:10px;right:12px;z-index:10000;" +
     "padding:3px 10px;border-radius:999px;background:rgba(28,28,30,.85);color:#9d9d9d;" +
     "font:600 11px system-ui,sans-serif}" +

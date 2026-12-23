@@ -19,7 +19,7 @@ from backend.agents.workspace_state import (
 )
 from backend.core.errors import Conflict
 from backend.core.paths import WorkspaceGuard
-from backend.orchestrator.autocommit import commit_run_changes
+from backend.orchestrator.autocommit import clean_for_autocommit, commit_run_changes
 from backend.orchestrator.commands import load_workspace_command, workspace_command_list
 from backend.orchestrator.nodes.common import build_mention_context
 from backend.orchestrator.nodes.planner import parse_plan_items
@@ -92,6 +92,32 @@ def test_restore_snapshot_reports_binary_skips(tmp_path) -> None:
 def _git(cwd: Path, *args: str) -> str:
     result = subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, text=True, check=True)
     return result.stdout
+
+
+@pytest.mark.asyncio
+async def test_autocommit_requires_clean_start(tmp_path) -> None:
+    assert not await clean_for_autocommit(tmp_path)
+    _git(tmp_path, "init")
+    assert await clean_for_autocommit(tmp_path)
+    path = tmp_path / "work.txt"
+    path.write_text("existing work")
+    assert not await clean_for_autocommit(tmp_path)
+    _git(tmp_path, "add", "work.txt")
+    assert not await clean_for_autocommit(tmp_path)
+    _git(tmp_path, "-c", "user.name=Test", "-c", "user.email=t@example.org", "commit", "-m", "initial")
+    assert await clean_for_autocommit(tmp_path)
+    path.write_text("unstaged work")
+    assert not await clean_for_autocommit(tmp_path)
+
+
+@pytest.mark.asyncio
+async def test_oversized_autocommit_leaves_index_untouched(tmp_path) -> None:
+    _git(tmp_path, "init")
+    files = [f"{i}.txt" for i in range(201)]
+    for name in files:
+        (tmp_path / name).write_text("work")
+    assert await commit_run_changes(tmp_path, task="large", run_id="r", files=files, deleted=[]) is None
+    assert not _git(tmp_path, "ls-files")
 
 
 @pytest.mark.asyncio

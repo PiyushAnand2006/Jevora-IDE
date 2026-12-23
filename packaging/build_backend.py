@@ -70,6 +70,7 @@ def pyinstaller_args() -> list[str]:
         "--collect-all", "greenlet",
         # package data the backend reads at import/runtime (prompts, alembic)
         f"--add-data={ROOT / 'backend' / 'agents' / 'system_prompt.md'};backend/agents",
+        f"--add-data={ROOT / 'backend' / 'agents' / 'builtin_skills'};backend/agents/builtin_skills",
         f"--add-data={ROOT / 'backend' / 'db' / 'migrations'};backend/db/migrations",
         f"--add-data={ROOT / 'docker' / 'sandbox.Dockerfile'};docker",
         str(ENTRY),

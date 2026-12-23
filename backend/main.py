@@ -95,13 +95,13 @@ def create_app(settings: Settings | None = None,
         ctx = await build_context(settings, http_transport)
         app.state.ctx = ctx
         await ctx.start()
-        log.info("Jevora IDE backend %s ready (auth_required=%s)", __version__, settings.auth_required)
+        log.info("Jevora backend %s ready (auth_required=%s)", __version__, settings.auth_required)
         try:
             yield
         finally:
             await ctx.aclose()
 
-    app = FastAPI(title="Jevora IDE API", version=__version__, lifespan=lifespan,
+    app = FastAPI(title="Jevora API", version=__version__, lifespan=lifespan,
                   description="Agent-native, local-first IDE backend (IDE Coder).")
     app.state.settings = settings
     install_error_handlers(app)

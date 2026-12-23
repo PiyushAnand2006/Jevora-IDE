@@ -93,9 +93,12 @@ async def tester(o: Orchestrator, state: GraphState) -> dict[str, Any]:
             tests = Evidence(items=result.evidence).latest("test_result")
             if not result.ok and (tests is None or tests.timed_out):
                 updates.update(stage_failure="tester", stage_call_id=call_id, stage_error=result.content[:1200])
-            elif tests is not None and tests.exit_code == 0 and not tests.collected and state.get("requires_tests"):
-                updates.update(stage_failure="tester", stage_call_id=call_id, repair_tests=True,
-                               stage_error="No test results detected. Add runnable tests or fix the test command.")
+            elif (tests is not None and state.get("requires_tests") and state.get("command") != "/test"
+                  and tests.passed == tests.failed == tests.errors == 0
+                  and (tests.exit_code == 0 or (tests.framework == "pytest" and tests.exit_code == 5))):
+                author = updates.get("tester_author_id") or state.get("tester_author_id")
+                updates.update(stage_failure="tester", stage_call_id=author or call_id, repair_tests=True,
+                               stage_error=f"No tests ran ({tests.skipped} skipped). Add tests or fix discovery.")
             elif tests is not None and tests.errors and tests.passed == tests.failed == 0:
                 # Collection errors can be attributed only when the reported file belongs to the tester.
                 syntax_paths = re.findall(r'File "([^"]+)", line \d+[^\n]*\n(?:E[^\n]*\n){0,5}'

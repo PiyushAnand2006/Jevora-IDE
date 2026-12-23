@@ -18,6 +18,41 @@ FIXTURES = Path(__file__).resolve().parent.parent / "fixtures"
 
 
 # --------------------------------------------------------------------------- MCP
+@pytest.mark.parametrize("transport", ["http", "sse"])
+async def test_remote_connector_round_trip(harness: AppHarness, transport: str) -> None:
+    from mcp.server.mcpserver import MCPServer
+
+    from tests.support.servers import ThreadedServer
+
+    remote = MCPServer("test-connector")
+
+    @remote.tool()
+    def greeting(name: str) -> str:
+        return f"Hello {name}"
+
+    server = ThreadedServer(remote.streamable_http_app() if transport == "http" else remote.sse_app()).start()
+    client = harness.client
+    try:
+        endpoint = server.url + ("/mcp" if transport == "http" else "/sse")
+        response = await client.post("/api/mcp/servers", json={
+            "name": "Sample", "transport": transport, "url": endpoint, "enabled": False,
+            "headers": {"Authorization": "Bearer private-test-value"}})
+        assert response.status_code == 201 and "private-test-value" not in response.text
+        url = "/api/mcp/servers/" + response.json()["id"]
+        assert response.json()["status"] == "disabled"
+        enabled = (await client.patch(url, json={"enabled": True})).json()
+        assert enabled["status"] == "connected", enabled
+        assert enabled["tools"] == ["greeting"]
+        assert (await client.get(url + "/health")).json()["ok"]
+        result = await client.post(url + "/tools/greeting/call", json={"arguments": {"name": "Maya"}})
+        assert "Hello Maya" in result.json()["content"]
+        await client.patch(url, json={"enabled": False})
+        assert (await client.get(url + "/tools")).status_code == 409
+        assert (await client.delete(url)).status_code == 200
+    finally:
+        server.stop()
+
+
 async def test_mcp_stdio_round_trip(harness: AppHarness) -> None:
     client = harness.client
     created = await client.post("/api/mcp/servers", json={
@@ -188,6 +223,11 @@ async def test_third_party_plugin_tools_and_hooks(plugin_app: AppHarness, mock_l
     # on_decision hook must not fire for them.
     assert not any(e.startswith("decision:") for e in events)
     await client.patch("/api/plugins/hello_plugin", json={"enabled": False})
+    from tests.integration.test_tools import tool_ctx
+
+    ctx = await tool_ctx(plugin_app)
+    assert "hello" not in {tool.name for tool in await plugin_app.ctx.tools.available(ctx)}
+    assert not (await plugin_app.ctx.tools.invoke(ctx, "hello", {"name": "Ada"})).ok
     events.clear()
     run_id = (await client.post("/api/runs", json={"text": "greet again", "mode": "chat"})).json()["id"]
     await wait_terminal(client, run_id)

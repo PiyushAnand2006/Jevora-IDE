@@ -34,6 +34,38 @@ async def invoke(harness: AppHarness, ctx: ToolContext, tool: str, **args: Any) 
     return await harness.ctx.tools.invoke(ctx, tool, args)
 
 
+async def test_skills_follow_workspace_and_folder_updates(harness: AppHarness, tmp_path: Path) -> None:
+    ctx = await tool_ctx(harness)
+    api = harness.client
+    directory = tmp_path / "shared"
+    harness.ctx.settings.global_skills_dir = directory
+    for i in range(15):
+        folder = directory / f"shared-{i:02}"
+        folder.mkdir(parents=True)
+        (folder / "SKILL.md").write_text(f"Task guide {i}", encoding="utf8")
+    data = (await api.get("/api/skills")).json()
+    assert data["extra_dir"] == str(directory)
+    assert {s["name"] for s in data["skills"] if s["source"] == "builtin"} >= {
+        "debug-fix", "build-feature", "code-review", "write-tests"}
+    assert "shared-14" in (await invoke(harness, ctx, "list_skills", query="guide 14")).content
+    assert "regression" in (await invoke(harness, ctx, "use_skill", name="debug-fix")).content
+    folder = directory / "debug-fix"
+    folder.mkdir()
+    (folder / "SKILL.md").write_text("Override from global", encoding="utf8")
+    assert "Override from global" in (await invoke(harness, ctx, "use_skill", name="debug-fix")).content
+    project = (await api.post("/api/projects", json={"name": "Scoped"})).json()
+    ctx.workspace = Path(project["root_path"])
+    folder = ctx.workspace / ".jevora" / "skills" / "debug-fix"
+    folder.mkdir(parents=True)
+    (folder / "SKILL.md").write_text("Only this project", encoding="utf8")
+    scoped = (await api.get("/api/skills", params={"workspace": project["id"]})).json()
+    assert [s["source"] for s in scoped["skills"] if s["name"] == "debug-fix"] == ["project"]
+    assert "Only this project" in (await invoke(harness, ctx, "use_skill", name="debug-fix")).content
+    assert (await api.get("/api/skills?workspace=missing")).status_code == 404
+    restricted = await tool_ctx(harness, template("critic"))
+    assert not (await invoke(harness, restricted, "use_skill", name="debug-fix")).ok
+
+
 async def test_file_tools_round_trip(harness: AppHarness) -> None:
     ctx = await tool_ctx(harness)
     assert (await invoke(harness, ctx, "write_file", path="pkg/app.py", content="def f():\n    return 1\n")).ok
@@ -234,6 +266,10 @@ def _unused(_: Path) -> None:  # keep Path import used for type checkers
     ("npm", "Tests  2 failed | 5 passed | 1 skipped (8)", (5, 2, 1)),
     ("npm", "Tests:  1 failed, 2 passed, 3 total\nTests: 4 passed, 4 total", (6, 1, 0)),
     ("npm", "# pass 5\n# fail 1\n# skipped 2", (5, 1, 2)),
+    ("go", "--- PASS: TestA (0.01s)\n    --- PASS: TestA/sub (0.00s)\nok pkg 0.02s", (1, 0, 0)),
+    ("go", "ok pkg 0.02s", (0, 0, 0)),
+    ("go", "ok pkg 0.02s [no tests to run]", (0, 0, 0)),
+    ("go", "--- SKIP: TestA (0.00s)\nok pkg 0.02s", (0, 0, 1)),
     ("cargo", "test result: ok. 3 passed; 0 failed; 2 ignored; 0 measured", (3, 0, 2)),
 ])
 def test_runner_summaries(framework: str, output: str, counts: tuple[int, int, int]) -> None:
@@ -264,3 +300,10 @@ async def test_node_workspace_rechecks_revised_code(harness: AppHarness) -> None
     server.write_text("module.exports = 1")
     fixed = await invoke(harness, ctx, "run_tests")
     assert fixed.ok and fixed.data["passed"] == 2, fixed.content
+
+
+def test_go_package_build_failure_alongside_pass() -> None:
+    command = "go test -v ./..."
+    output = "--- PASS: TestA (0.02s)\nok pkg 0.02s\nFAIL other [build failed]"
+    result = parse_test_output("go", command, ExecResult(command=command, exit_code=1, stdout=output))
+    assert (result.passed, result.errors) == (1, 1)

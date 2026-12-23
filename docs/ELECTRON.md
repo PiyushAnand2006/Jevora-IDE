@@ -1,4 +1,4 @@
-# Jevora IDE — Desktop (Electron) Shell
+# Jevora — Desktop (Electron) Shell
 
 The desktop app wraps the FastAPI backend + static frontend in an Electron
 shell, following the same architecture as the **Emberling** project: single
@@ -38,7 +38,7 @@ are fixed, existence-checked paths; every argv is a literal array (variability
 travels through env); the only URL ever requested is the child's health
 endpoint on `127.0.0.1:<port>`.
 
-Packaged data locations (all under `%APPDATA%/Jevora IDE/`): `data/`
+New installs use `%APPDATA%/Jevora/`. Upgrades keep the existing `%APPDATA%/Jevora IDE/` profile. Both store `data/`
 (SQLite DB + vault), `workspace/`, `logs/backend-*.log`, and an optional
 user-editable `.env` honored by the backend.
 
@@ -81,8 +81,8 @@ Installer specifics (`build/installer.nsh`, included via `nsis.include`):
 
 Artifacts land in `release/`:
 
-- `Jevora-IDE-Setup-<version>.exe` — NSIS installer
-- `Jevora-IDE-Portable-<version>.exe` — portable build
+- `Jevora-Setup-<version>.exe` — NSIS installer
+- `Jevora-Portable-<version>.exe` — portable build
 - `latest.yml` — the update manifest electron-updater fetches
 
 ### Publishing a release (auto-update)
@@ -95,8 +95,8 @@ git tag v<version> && git push origin v<version>
 ```
 
 Then attach the three artifacts to the GitHub release for the tag (web UI or
-`gh release create v<version> release/Jevora-IDE-Setup-<version>.exe
-release/Jevora-IDE-Portable-<version>.exe release/latest.yml` with notes).
+`gh release create v<version> release/Jevora-Setup-<version>.exe
+release/Jevora-Portable-<version>.exe release/latest.yml` with notes).
 Installed apps pick it up automatically.
 
 ### Auto-update behavior (same policy as Emberling)

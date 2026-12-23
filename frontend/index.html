@@ -4,12 +4,9 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <link rel="manifest" href="manifest.webmanifest">
-    <meta name="theme-color" content="#1E1E1E">
-    <title>Jevora IDE</title>
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Newsreader:ital,opsz,wght@0,6..72,400..600;1,6..72,400..600&family=Plus+Jakarta+Sans:wght@500;600;700;800&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="styles.css?v=13">
+    <meta name="theme-color" content="#202020">
+    <title>Jevora</title>
+  <link rel="stylesheet" href="styles.css?v=18">
   <script>
     // Apply the saved theme before first paint to avoid a flash.
     (function () {
@@ -30,7 +27,12 @@
 
         <!-- Top: Logo + icon buttons -->
         <div class="sidebar-header-top">
-          <span class="sidebar-logo">Jevora IDE</span>
+          <span class="sidebar-logo">
+            <svg width="26" height="28" viewBox="0 0 26 28" fill="currentColor" aria-hidden="true">
+              <path d="M6 2h19L19 8H0z" opacity=".65"/><path d="M19 8l6-6-5 17-8 7z"/><path d="M1 19h13l-2 7H8z" opacity=".8"/>
+            </svg>
+            Jevora
+          </span>
           <div class="sidebar-header-actions">
             <div class="theme-picker" id="themePicker">
               <button class="sidebar-icon-btn" id="themePickerBtn" title="Change theme" type="button" aria-haspopup="menu" aria-expanded="false">
@@ -39,7 +41,7 @@
               <div class="theme-menu" id="themeMenu" role="menu" hidden>
                 <div class="theme-menu-title">Theme</div>
                 <button class="theme-menu-item" data-theme-value="cursor-dark" type="button" role="menuitem">
-                  <span class="theme-swatch" style="--swatch-accent:#3794FF;background:#1E1E1E"></span>
+                  <span class="theme-swatch" style="--swatch-accent:#F4F4F4;background:#202020"></span>
                   <span class="theme-item-name">Cursor Dark</span>
                   <span class="theme-item-hint">VS Code-style</span>
                   <span class="theme-check">✓</span>
@@ -72,8 +74,8 @@
 
         <!-- Build / Agent tabs -->
         <div class="left-tabs">
-          <button class="left-tab active" data-left-tab="build" type="button">Build</button>
-          <button class="left-tab" data-left-tab="agent" type="button">Agent</button>
+          <button class="left-tab active" data-left-tab="build" type="button">Workspace</button>
+          <button class="left-tab" data-left-tab="agent" type="button">Agents</button>
         </div>
 
         <!-- BUILD TAB CONTENT -->
@@ -101,7 +103,7 @@
 
           <button class="left-nav-item" id="leftPluginsBtn" type="button">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/></svg>
-            <span>Plugins</span>
+            <span>Plugins &amp; connectors</span>
           </button>
 
           <section class="recent-conversations" aria-label="Projects and recent conversations">
@@ -158,23 +160,27 @@
               <div class="mode-dropdown-menu" id="modeDropdownMenu" role="listbox">
                 <button class="mode-dropdown-item" data-mode="build" type="button" role="option">
                   <span class="mode-item-dot dot-build"></span>
-                  <span class="mode-item-title">Build</span>
+                  <span class="mode-item-title">Build</span><small>Edit files and run tests</small>
                 </button>
                 <button class="mode-dropdown-item active" data-mode="chat" type="button" role="option">
                   <span class="mode-item-dot dot-chat"></span>
-                  <span class="mode-item-title">Chat</span>
+                  <span class="mode-item-title">Chat</span><small>Ask about your project</small>
                 </button>
                 <button class="mode-dropdown-item" data-mode="research" type="button" role="option">
                   <span class="mode-item-dot dot-general"></span>
-                  <span class="mode-item-title">Research</span>
+                  <span class="mode-item-title">Research</span><small>Find and cite sources</small>
                 </button>
                 <button class="mode-dropdown-item" data-mode="analysis" type="button" role="option">
                   <span class="mode-item-dot dot-analysis"></span>
-                  <span class="mode-item-title">Analysis</span>
+                  <span class="mode-item-title">Analysis</span><small>Inspect code or data</small>
                 </button>
               </div>
             </div>
 
+            <button class="workspace-btn" id="workspaceBtn" type="button" title="Open a project folder">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" aria-hidden="true"><path d="M3 19V5h7l2 3h9v11H3zM3 11h18"/></svg>
+              <span id="workspaceLabel">Open folder</span>
+            </button>
             <div class="header-right-cluster">
               <div class="status-cluster" id="statusCluster">
                 <button class="vm-pill" id="vmPill" type="button" title="Sandbox environments (VMs)">
@@ -182,15 +188,16 @@
                   <span id="vmPillLabel">VMs</span>
                 </button>
                 <span class="agent-count-badge" id="agentCountBadge" title="Agents running">0</span>
-                <span class="agent-count-label" id="agentCountLabel">0 agents / 0 subagents running</span>
+                <span class="agent-count-label" id="agentCountLabel"></span>
               </div>
               <button class="profile-chip" id="profileChip" type="button" title="Account" hidden>
                 <span class="profile-avatar" id="profileAvatar">J</span>
               </button>
 
             <!-- Editor toggle (chat <-> workspace editor) -->
-            <button class="panel-toggle-btn" id="editorToggleBtn" title="Toggle editor (files & tabs)" aria-label="Toggle editor" type="button">
+            <button class="panel-toggle-btn" id="editorToggleBtn" title="Open editor" aria-label="Toggle editor" aria-pressed="false" aria-controls="editorWorkspace" type="button">
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>
+              <span>Editor</span>
             </button>
             <!-- Right side panel toggle button in partition header bar -->
             <button class="panel-toggle-btn active" id="sidebarToggleBtn" title="Toggle right panel" type="button" aria-label="Toggle Context &amp; Tools panel">
@@ -219,10 +226,10 @@
               <div class="stream-container" id="streamContainer" style="display: none;"></div>
             </div>
 
-            <!-- Centered Greeting Block (z.ai style) -->
+            <!-- Centered Greeting Block -->
             <div class="central-chat-hero" id="centralChatHero">
-              <h1 class="greeting-heading" id="greetingHeading">What can I help you with?</h1>
-              <p class="greeting-subtitle" id="greetingSubtitle">Ask questions, share files, search the web, or switch modes when you want deeper work.</p>
+              <h1 class="greeting-heading" id="greetingHeading">What are we working on?</h1>
+              <p class="greeting-subtitle" id="greetingSubtitle">Ask about your code, or choose a task to start a draft.</p>
             </div>
 
             <!-- Input Container (Smoothly animates from center to bottom) -->
@@ -234,7 +241,7 @@
                 <div class="input-field-wrapper">
                   <textarea
                     class="agent-input"
-                    id="agentInput"
+                    id="agentInput" aria-label="Task or message"
                     rows="1"
                     placeholder="How can I help you today?"
                     autocomplete="off"
@@ -281,6 +288,7 @@
                         <path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"></path>
                       </svg>
                     </button>
+                    <button type="button" class="commands-btn" id="commandsBtn" title="Browse slash commands" aria-label="Browse slash commands"><b>/</b><span>Commands</span></button>
                   </div>
 
                   <div class="input-bottom-right">
@@ -295,23 +303,22 @@
                 </div>
               </div>
 
-              <!-- Quick action chips row (like z.ai) -->
-              <div class="quick-chips-row" id="quickChipsRow">
-                <button class="quick-chip" data-prompt="Build a full-stack web application with responsive UI and modern backend" type="button">
-                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect width="18" height="18" x="3" y="3" rx="2"></rect><path d="m9 8 3 3-3 3"></path><path d="m15 16-3-3 3-3"></path></svg>
-                  <span>Full-Stack</span>
+              <div class="quick-chips-row" id="quickChipsRow" role="group" aria-label="Draft a task">
+                <button class="quick-chip" data-mode="build" data-prompt="Implement this feature and verify it with tests: " type="button" title="Draft in Build mode">
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><path d="M12 3 2 8l10 5 10-5zM2 12l10 5 10-5M2 16l10 5 10-5"/></svg>
+                  Build a feature
                 </button>
-                <button class="quick-chip" data-prompt="Design an autonomous AI agent with custom tool bindings and verification" type="button">
-                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 8V4H8"></path><rect width="16" height="12" x="4" y="8" rx="2"></rect><circle cx="9" cy="14" r="1.5"></circle><circle cx="15" cy="14" r="1.5"></circle></svg>
-                  <span>Agent</span>
+                <button class="quick-chip" data-mode="build" data-prompt="Reproduce this bug, fix the cause, and add a regression test: " type="button" title="Draft in Build mode">
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><path d="M9 7V5a3 3 0 0 1 6 0v2M6 7h12v8a6 6 0 0 1-12 0zM12 12v8M3 5l3 4M21 5l-3 4M2 13h4M18 13h4M3 20l4-3M21 20l-4-3"/></svg>
+                  Fix a bug
                 </button>
-                <button class="quick-chip" data-prompt="Write clean production documentation and refactor code structure" type="button">
-                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m18 2 4 4-14 14H4v-4L18 2z"></path></svg>
-                  <span>Writing</span>
+                <button class="quick-chip" data-mode="build" data-prompt="Add and run tests for the main behavior and edge cases of: " type="button" title="Draft in Build mode">
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><path d="M9 3h6M10 3v6L4 19q-1 2 1 2h14q2 0 1-2L14 9V3M7 14h10"/></svg>
+                  Write tests
                 </button>
-                <button class="quick-chip" data-prompt="Analyze system performance, data structures and pipeline bottlenecks" type="button">
-                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 3v18h18"></path><path d="m19 9-5 5-4-4-3 3"></path></svg>
-                  <span>Data Insight</span>
+                <button class="quick-chip" data-mode="analysis" data-prompt="Review this code for bugs and risks. Cite files and suggest fixes: " type="button" title="Draft in Analysis mode">
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><path d="M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0M15 15l6 6M7 10l2 2 4-4"/></svg>
+                  Review code
                 </button>
               </div>
             </div>
@@ -324,7 +331,7 @@
           <div class="model-popover" id="modelPopover" role="dialog" aria-label="Select model" aria-hidden="true">
             <div class="model-pop-inner">
 
-              <div class="model-pop-section-label">MODEL</div>
+              <div class="model-pop-section-label">Model</div>
               <div class="model-list" id="modelList">
                 <button class="model-list-item active" data-model="auto" type="button">
                   <span class="model-item-radio"></span>
@@ -355,12 +362,12 @@
 
               <div class="model-pop-divider"></div>
 
-              <div class="model-pop-section-label">SAVED PROVIDERS</div>
+              <div class="model-pop-section-label">Saved providers</div>
               <div class="saved-providers-list" id="savedProvidersList">
                 <div class="no-providers-hint" id="noProvidersHint">No providers saved yet</div>
               </div>
               <div class="provider-models-section" id="providerModelsSection" hidden>
-                <div class="model-pop-section-label">MODELS FROM SELECTED PROVIDER</div>
+                <div class="model-pop-section-label">Models from selected provider</div>
                 <div class="provider-models-list" id="providerModelsList"></div>
               </div>
               <button class="add-provider-btn" id="addProviderBtn" type="button">
@@ -378,7 +385,7 @@
                 <button class="provider-back-btn" id="providerBackBtn" type="button" aria-label="Back">
                   <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg>
                 </button>
-                <span class="model-pop-section-label" style="margin:0;">PROVIDERS AVAILABLE</span>
+                <span class="model-pop-section-label" style="margin:0;">Providers available</span>
               </div>
 
               <div class="provider-available-list">
@@ -423,7 +430,7 @@
                 <button class="provider-back-btn" id="customProviderBackBtn" type="button" aria-label="Back to providers">
                   <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg>
                 </button>
-                <span class="model-pop-section-label" style="margin:0;">CUSTOM PROVIDER</span>
+                <span class="model-pop-section-label" style="margin:0;">Custom provider</span>
               </div>
 
               <form class="custom-provider-form" id="customProviderForm" autocomplete="off">
@@ -445,8 +452,8 @@
                   </div>
                 </div>
                 <div class="provider-form-actions">
-                  <button class="provider-cancel-btn" id="providerCancelBtn" type="button">Cancel</button>
-                  <button class="provider-save-btn" id="providerSaveBtn" type="submit">Save Provider</button>
+                  <button class="chip-btn" id="providerCancelBtn" type="button">Cancel</button>
+                  <button class="chip-btn primary" id="providerSaveBtn" type="submit">Save provider</button>
                 </div>
               </form>
 
@@ -463,57 +470,50 @@
       <aside class="sidebar-column">
         <div class="sidebar-panel">
           <div class="sidebar-header">
-            <span class="section-label">CONTEXT &amp; TOOLS</span>
+            <span class="section-label">Context &amp; tools</span>
           </div>
           <div class="tools-list">
             <button class="tool-row" data-tool="files" type="button">
               <div class="tool-left">
-                <span class="tool-dot"></span>
                 <span class="tool-name">File preview</span>
               </div>
-              <span class="chevron-glyph">&gt;</span>
+              <span class="chevron-glyph" aria-hidden="true">›</span>
             </button>
             <button class="tool-row" data-tool="terminal" type="button">
               <div class="tool-left">
-                <span class="tool-dot"></span>
                 <span class="tool-name">Terminal</span>
               </div>
-              <span class="chevron-glyph">&gt;</span>
+              <span class="chevron-glyph" aria-hidden="true">›</span>
             </button>
             <button class="tool-row" data-tool="screen" type="button">
               <div class="tool-left">
-                <span class="tool-dot"></span>
                 <span class="tool-name">Screen tests</span>
               </div>
-              <span class="chevron-glyph">&gt;</span>
+              <span class="chevron-glyph" aria-hidden="true">›</span>
             </button>
             <button class="tool-row" data-tool="skills" type="button">
               <div class="tool-left">
-                <span class="tool-dot"></span>
                 <span class="tool-name">Skills</span>
               </div>
-              <span class="chevron-glyph">&gt;</span>
+              <span class="chevron-glyph" aria-hidden="true">›</span>
             </button>
             <button class="tool-row" data-tool="vault" type="button">
               <div class="tool-left">
-                <span class="tool-dot"></span>
                 <span class="tool-name">Vault (history)</span>
               </div>
-              <span class="chevron-glyph">&gt;</span>
+              <span class="chevron-glyph" aria-hidden="true">›</span>
             </button>
             <button class="tool-row" data-tool="mcp" type="button">
               <div class="tool-left">
-                <span class="tool-dot"></span>
                 <span class="tool-name">MCP</span>
               </div>
-              <span class="chevron-glyph">&gt;</span>
+              <span class="chevron-glyph" aria-hidden="true">›</span>
             </button>
             <button class="tool-row" data-tool="plugins" type="button">
               <div class="tool-left">
-                <span class="tool-dot"></span>
                 <span class="tool-name">Plugins</span>
               </div>
-              <span class="chevron-glyph">&gt;</span>
+              <span class="chevron-glyph" aria-hidden="true">›</span>
             </button>
           </div>
         </div>
@@ -526,7 +526,6 @@
   <aside class="tool-drawer" id="toolDrawer" aria-hidden="true">
     <div class="drawer-header">
       <div class="drawer-title-group">
-        <span class="drawer-dot"></span>
         <h3 class="drawer-title" id="drawerTitle">Tool Details</h3>
       </div>
       <button class="drawer-close-btn" id="drawerCloseBtn" aria-label="Close panel">
@@ -541,11 +540,11 @@
 
   <div class="toast-container" id="toastContainer"></div>
 
-  <script src="app.js?v=18"></script>
-  <script src="theme.js?v=2"></script>
-  <script src="shell.js?v=1"></script>
-  <script src="panels.js?v=3"></script>
-  <script src="settings.js?v=3"></script>
-  <script src="editor.js?v=1"></script>
+  <script src="app.js?v=23"></script>
+  <script src="theme.js?v=4"></script>
+  <script src="shell.js?v=3"></script>
+  <script src="panels.js?v=4"></script>
+  <script src="settings.js?v=4"></script>
+  <script src="editor.js?v=2"></script>
 </body>
 </html>

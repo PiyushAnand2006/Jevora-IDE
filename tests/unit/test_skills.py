@@ -22,6 +22,24 @@ def _write_skill(base, name, body=SKILL_BODY):
     return d
 
 
+def test_desktop_skill_folder_is_local_only(tmp_path, monkeypatch) -> None:
+    from pathlib import Path
+
+    from backend.agents.skills import extra_skills_dir
+    from backend.config import Settings
+
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    settings = Settings(_env_file=None, data_dir=tmp_path, global_skills_dir=None,
+                        desktop_session_key="desktop", auth_required=False)
+    link = tmp_path / "skills-folder.txt"
+    link.write_bytes(b"\xff")
+    assert extra_skills_dir(settings) == tmp_path / ".agents" / "skills"
+    link.write_text(str(tmp_path / "shared"), encoding="utf-8")
+    assert extra_skills_dir(settings) == tmp_path / "shared"
+    settings.auth_required = True
+    assert extra_skills_dir(settings) is None
+
+
 def test_discover_skills_global_and_project(tmp_path) -> None:
     global_dir = tmp_path / "data" / "skills"
     _write_skill(global_dir, "pdf-report")
@@ -70,3 +88,25 @@ async def test_use_skill_registered_and_loads(tmp_path) -> None:
     assert "use_skill" in registry.names()
     tool = registry._tools["use_skill"]
     assert isinstance(tool, UseSkill) and tool.permission == "skills.use"
+
+
+def test_skill_cache_refreshes_edits_and_deletions(tmp_path, monkeypatch):
+    from unittest.mock import Mock
+
+    from backend.agents import skills
+
+    cache = {}
+    folder = _write_skill(tmp_path, "guide", "First")
+    parse = Mock(wraps=skills._parse_skill)
+    monkeypatch.setattr(skills, "_parse_skill", parse)
+
+    def scan():
+        return skills.discover_skills(tmp_path / "ws", tmp_path, cache=cache)
+
+    assert scan() == scan()
+    assert parse.call_count == 1
+    (folder / "SKILL.md").write_text("Second", encoding="utf-8")
+    assert scan()[0].description == "Second"
+    assert parse.call_count == 2
+    (folder / "SKILL.md").unlink()
+    assert not scan()

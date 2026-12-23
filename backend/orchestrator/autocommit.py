@@ -30,6 +30,19 @@ def _enclosing_repo(workspace: Path) -> Path | None:
     return None
 
 
+async def clean_for_autocommit(workspace: Path) -> bool:
+    """Whole-file commits require a clean workspace before the agent starts."""
+    try:
+        if await asyncio.to_thread(_enclosing_repo, workspace) is None:
+            return False
+        code, changes = await git_in(workspace, "status", "--porcelain=v1", "--untracked-files=normal",
+                                     "--ignore-submodules=none", "--", ".", timeout=10)
+        return code == 0 and not changes
+    except Exception:
+        log.warning("Skipping auto-commit because initial Git status failed", exc_info=True)
+        return False
+
+
 async def commit_run_changes(workspace: Path, *, task: str, run_id: str, files: list[str],
                              deleted: list[str], enabled: bool = True) -> dict[str, Any] | None:
     """Stage the run's changed files and commit them. ``None`` when skipped.
@@ -43,6 +56,10 @@ async def commit_run_changes(workspace: Path, *, task: str, run_id: str, files: 
     resolved = await asyncio.to_thread(workspace.resolve)
     prefix = resolved.relative_to(repo)
     paths = sorted({(prefix / rel).as_posix() for rel in [*files, *deleted]})
+    # shortcut: skip oversized commits until Git pathspecs are passed via stdin.
+    if len(paths) > 200:
+        log.warning("Skipping auto-commit of %d paths to avoid a partial commit", len(paths))
+        return None
     code, staged = await git_in(repo, "--literal-pathspecs", "diff", "--cached", "--name-only", "--", *paths)
     if code != 0 or staged:
         return None  # preserve staged versions of files touched by the run

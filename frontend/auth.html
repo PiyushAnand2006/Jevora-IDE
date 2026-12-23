@@ -3,11 +3,8 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Jevora IDE — Sign In</title>
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="auth.css" />
+  <title>Jevora — Sign In</title>
+  <link rel="stylesheet" href="auth.css?v=2" />
 </head>
 <body>
   <div class="auth-viewport">
@@ -56,7 +53,7 @@
             <!-- Bottom node -->
             <circle cx="36" cy="26" r="2.8" fill="#6366F1"/>
           </svg>
-          <span class="auth-logo-text">Jevora IDE</span>
+          <span class="auth-logo-text">Jevora</span>
         </a>
 
 
@@ -169,7 +166,7 @@
                 <circle cx="43" cy="16" r="2.8" fill="#7C3AED"/>
                 <circle cx="36" cy="26" r="2.8" fill="#6366F1"/>
               </svg>
-              <span class="card-brand-title">Jevora IDE</span>
+              <span class="card-brand-title">Jevora</span>
             </div>
 
 
@@ -280,7 +277,7 @@
               </div>
 
               <div class="forgot-step" id="forgotResetStep" hidden>
-                <p class="forgot-help">Choose a new password for your Jevora IDE account.</p>
+                <p class="forgot-help">Choose a new password for your Jevora account.</p>
                 <form class="auth-form" id="forgotResetForm">
                   <div class="auth-input-group">
                     <input type="password" class="auth-input" id="newPasswordInput" placeholder="New password" minlength="8" maxlength="256" required autocomplete="new-password" />
@@ -343,7 +340,7 @@
     function setAuthMode(signUp) {
       isSignUp = signUp;
       authTitle.textContent = isSignUp ? 'Create an account' : 'Welcome back';
-      authSubtitle.textContent = isSignUp ? 'Sign up to start building with Jevora IDE' : 'Sign in to continue to your workspace';
+      authSubtitle.textContent = isSignUp ? 'Sign up to start building with Jevora' : 'Sign in to continue to your workspace';
       submitBtn.textContent = isSignUp ? 'Sign Up' : 'Sign In';
       switchPrompt.textContent = isSignUp ? 'Already have an account?' : 'New here?';
       switchModeBtn.textContent = isSignUp ? 'Sign in' : 'Create an account';

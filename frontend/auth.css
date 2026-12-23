@@ -1,5 +1,5 @@
 /* ==========================================================================
-   Jevora IDE — Scenic Authentication Page Styles
+   Jevora — Scenic Authentication Page Styles
    Matching high-end modern agent IDE aesthetic
    ========================================================================== */
 
@@ -15,7 +15,7 @@
 }
 
 body {
-  font-family: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+  font-family: "Segoe UI Variable Text", system-ui, "Segoe UI", sans-serif;
   color: #0f172a;
   background: #cbd5e1;
   min-height: 100vh;
@@ -403,7 +403,7 @@ body {
 .auth-primary-btn {
   width: 100%;
   height: 46px;
-  border-radius: 12px;
+  border-radius: 999px;
   border: none;
   background: #111827;
   color: #ffffff;
@@ -411,20 +411,14 @@ body {
   font-size: 14px;
   font-weight: 600;
   cursor: pointer;
-  box-shadow: 0 4px 12px rgba(17, 24, 39, 0.25);
   transition: all 0.18s ease;
   margin-top: 4px;
 }
 
 .auth-primary-btn:hover {
   background: #1f2937;
-  transform: translateY(-1px);
-  box-shadow: 0 6px 16px rgba(17, 24, 39, 0.35);
 }
 
-.auth-primary-btn:active {
-  transform: translateY(0);
-}
 
 /* "or" Divider */
 .auth-divider {
@@ -456,7 +450,7 @@ body {
 
 .social-btn {
   height: 42px;
-  border-radius: 12px;
+  border-radius: 999px;
   border: 1px solid #e2e8f0;
   background: #ffffff;
   display: flex;
@@ -474,8 +468,6 @@ body {
 .social-btn:hover {
   background: #f8fafc;
   border-color: #cbd5e1;
-  transform: translateY(-1px);
-  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.05);
 }
 
 .social-icon {

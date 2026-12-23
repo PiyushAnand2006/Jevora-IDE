@@ -8,6 +8,7 @@ from collections import deque
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import UTC
+from pathlib import Path
 from typing import Any
 
 from sqlalchemy import select
@@ -16,7 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from backend.core.events import TERMINAL_STATUSES, EventBus
 from backend.core.logging import correlation, get_logger
 from backend.core.metrics import Metrics
-from backend.db.models import Run
+from backend.db.models import Run, Workspace
 from backend.orchestrator.recorder import RunRecorder
 
 log = get_logger(__name__)
@@ -31,7 +32,6 @@ class RunHandle:
     recorder: RunRecorder
     resume: Any = None  # None = fresh start; "restart" = resume from checkpoint; dict = escalation answer
     cancel_event: asyncio.Event = field(default_factory=asyncio.Event)
-    workspace_id: str | None = None  # set when the run holds its workspace exclusively
 
     @property
     def cancelled(self) -> bool:
@@ -44,7 +44,8 @@ CancelHook = Callable[[str], Awaitable[None]]
 
 class RunExecutor:
     def __init__(self, sessions: async_sessionmaker[AsyncSession], events: EventBus, max_concurrent: int,
-                 metrics: Metrics | None = None) -> None:
+                 metrics: Metrics | None = None, *, workspace_root: Path) -> None:
+        self.workspace_root = workspace_root
         self.sessions = sessions
         self.events = events
         self.metrics = metrics
@@ -65,8 +66,8 @@ class RunExecutor:
         self._stopping = False
         # per-workspace exclusivity: concurrent runs in one workspace would
         # otherwise interleave their per-run diffs (see DECISIONS D28)
-        self._busy_ws: set[str] = set()
-        self._run_ws: dict[str, str | None] = {}  # run_id -> workspace_id cache
+        self._busy_ws: set[Path] = set()
+        self._run_ws: dict[str, Path] = {}
 
     # ------------------------------------------------------------------ lifecycle
     async def start(self) -> None:
@@ -179,12 +180,17 @@ class RunExecutor:
     def _user_key(self, user: str) -> tuple[int, int]:
         return (self._active_by_user.get(user, 0), self._last_served.get(user, -1))
 
-    async def _workspace_of(self, run_id: str) -> str | None:
+    async def _workspace_of(self, run_id: str) -> Path:
         """Cached workspace lookup for dispatch-time exclusivity checks."""
         if run_id in self._run_ws:
             return self._run_ws[run_id]
         async with self.sessions() as session:
-            ws = await session.scalar(select(Run.workspace_id).where(Run.id == run_id))
+            root = await session.scalar(select(Workspace.root_path).join(Run, Run.workspace_id == Workspace.id)
+                                        .where(Run.id == run_id, Workspace.user_id == Run.user_id))
+        # Default and explicitly selected projects can point at the same directory.
+        ws = Path(root or self.workspace_root)
+        with contextlib.suppress(OSError, RuntimeError):
+            ws = await asyncio.to_thread(ws.resolve)
         self._run_ws[run_id] = ws
         return ws
 
@@ -213,7 +219,7 @@ class RunExecutor:
                         continue
                     run_id, resume = queue[0]
                     ws = await self._workspace_of(run_id)
-                    if ws is not None and ws in self._busy_ws:
+                    if ws in self._busy_ws:
                         continue  # workspace busy: defer this user's head run
                     picked = (user, run_id, resume)
                     break
@@ -235,12 +241,10 @@ class RunExecutor:
                 self._serve_counter += 1
                 self._last_served[user] = self._serve_counter
                 self._active_by_user[user] = self._active_by_user.get(user, 0) + 1
-                ws = self._run_ws.get(run_id)
-                if ws is not None:
-                    self._busy_ws.add(ws)
+                self._busy_ws.add(self._run_ws[run_id])
                 handle = RunHandle(run_id=run_id, user_id=user,
                                    recorder=RunRecorder(self.sessions, self.events, run_id, user, self.metrics),
-                                   resume=resume, workspace_id=ws)
+                                   resume=resume)
                 self._handles[run_id] = handle
                 self._tasks[run_id] = asyncio.create_task(self._execute(handle), name=f"run-{run_id}")
 
@@ -274,11 +278,9 @@ class RunExecutor:
         finally:
             self._tasks.pop(run_id, None)
             self._handles.pop(run_id, None)
-            self._run_ws.pop(run_id, None)
+            self._busy_ws.discard(self._run_ws.pop(run_id))
             self._active_by_user[handle.user_id] = max(0, self._active_by_user.get(handle.user_id, 1) - 1)
             self._slots.release()
-            if handle.workspace_id is not None:
-                self._busy_ws.discard(handle.workspace_id)
             if self.metrics is not None:
                 self.metrics.runs_active.dec()
             if not self._stopping:

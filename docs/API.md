@@ -1,4 +1,4 @@
-# Jevora IDE API
+# Jevora API
 
 Version 0.2.0. Interactive docs: `/docs` (Swagger) and `/redoc` on the running server. Machine-readable spec: [openapi.json](openapi.json).
 

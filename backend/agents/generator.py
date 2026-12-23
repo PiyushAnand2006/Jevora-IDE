@@ -22,7 +22,7 @@ log = get_logger(__name__)
 
 TemplateName = Literal["planner", "coder", "tester", "critic", "ui-designer", "researcher", "analyst", "chat"]
 PermissionName = Literal["fs.read", "fs.write", "fs.search", "terminal.run", "tests.run", "git.read", "git.write",
-                         "subagent.spawn", "mcp.call", "web.search", "memory.write"]
+                         "subagent.spawn", "mcp.call", "web.search", "memory.write", "skills.use"]
 
 
 class AgentDraft(BaseModel):
@@ -38,7 +38,7 @@ class AgentDraft(BaseModel):
 
 
 GENERATOR_PROMPT = (
-    "You design autonomous coding agents for the Jevora IDE. Given the user's description, return ONLY a JSON "
+    "You design autonomous coding agents for Jevora. Given the user's description, return ONLY a JSON "
     "object describing one agent. Grant the minimum tool permissions needed. Available permissions: "
     + ", ".join(p for p in ALL_PERMISSIONS if p != "screen.control")
     + ". Available templates: " + ", ".join(k for k in BUILTIN_TEMPLATES if k != "screen-tester")

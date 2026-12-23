@@ -1,4 +1,4 @@
-// Jevora IDE — preload bridge (contextIsolation, no nodeIntegration).
+// Jevora — preload bridge (contextIsolation, no nodeIntegration).
 // Mirrors Emberling's pattern: a narrow `window.<app>` API; every channel is
 // an explicit allowlisted name. The web build simply sees `window.jevora`
 // as undefined, so all renderer code must optional-chain it.
@@ -20,6 +20,7 @@ contextBridge.exposeInMainWorld("jevora", {
 
   // native folder picker for "open existing folder as a project"
   chooseFolder: () => ipcRenderer.invoke("workspace:chooseFolder"),
+  skillsFolder: (reset = false) => ipcRenderer.invoke("skills:folder", reset),
   // reveal a folder (e.g. the Obsidian vault) in the OS file manager
   openPath: (target) => ipcRenderer.invoke("shell:openPath", target),
 

@@ -19,8 +19,8 @@ from backend.db.models import Run, User, Workspace
 from backend.orchestrator.executor import RunExecutor
 
 
-@pytest.fixture
-def db(tmp_path: Path):
+@pytest.fixture(params=[("wsA", "wsA"), (None, None), (None, "wsA")])
+def db(tmp_path: Path, request):
     async def make():
         engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'ex.db'}", echo=False)
         async with engine.begin() as conn:
@@ -30,8 +30,8 @@ def db(tmp_path: Path):
             session.add(User(id="u1", email="u@x.local", name="U"))
             session.add(Workspace(id="wsA", user_id="u1", name="A", root_path="a"))
             session.add(Workspace(id="wsB", user_id="u1", name="B", root_path="b"))
-            session.add(Run(id="r1", user_id="u1", workspace_id="wsA", mode="build", task="t1"))
-            session.add(Run(id="r2", user_id="u1", workspace_id="wsA", mode="build", task="t2"))
+            session.add(Run(id="r1", user_id="u1", workspace_id=request.param[0], mode="build", task="t1"))
+            session.add(Run(id="r2", user_id="u1", workspace_id=request.param[1], mode="build", task="t2"))
             session.add(Run(id="r3", user_id="u1", workspace_id="wsB", mode="build", task="t3"))
             await session.commit()
         return sessions, engine
@@ -40,9 +40,10 @@ def db(tmp_path: Path):
 
 def test_same_workspace_serializes_different_workspace_parallel(db) -> None:
     sessions, engine = db
+    default_root = Path("a").absolute()
 
     async def scenario():
-        executor = RunExecutor(sessions, EventBus(), max_concurrent=4)
+        executor = RunExecutor(sessions, EventBus(), max_concurrent=4, workspace_root=default_root)
         spans: dict[str, tuple[float, float]] = {}
 
         async def runner(handle) -> None:

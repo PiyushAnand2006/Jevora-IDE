@@ -1,4 +1,4 @@
-// Jevora IDE — backend process manager (Electron main process).
+// Jevora — backend process manager (Electron main process).
 //
 // EmberLink is a pure-JS app; Jevora additionally ships a Python FastAPI
 // backend. This module owns that child process:
@@ -164,6 +164,7 @@ class BackendManager extends EventEmitter {
     this.logFile = path.join(logsDir, `backend-${new Date().toISOString().slice(0, 10)}.log`);
 
     const plan = this._launchPlan(port, this.userDataDir);
+    this.skillsFolderFile = path.join(plan.env.DATA_DIR, "skills-folder.txt");
     if (!fs.existsSync(plan.cmd)) {
       const hint = isDev()
         ? "dev venv not found — run `python -m venv .venv && .venv/Scripts/pip install -r requirements-dev.txt`"

@@ -9,6 +9,41 @@ Jevora ships three built-in plugins whose toggles change orchestrator behaviour 
 | `iterative_tester` | No independent test pass (and no auto-written tests) after coding. Verification uses whatever test evidence the coder produced itself. |
 | `dynamic_model_router` | Every agent uses one default binding instead of per-category tiers. |
 
+## Connectors and skills
+
+Open **Plugins & connectors** in the sidebar. **Plugins** controls which registered
+hooks and tools are available to your account. Install only trusted Python plugins.
+Discovery imports their code on the backend even when the plugin starts disabled.
+
+**Connectors** offers GitHub (read-only, personal access token), Context7,
+Memory (requires `npx`) and Fetch (requires `uvx`). Connecting a local server
+can download packages and runs commands directly on the backend machine.
+Review commands before connecting. Agents need `mcp.call` to use connected tools.
+
+Use **Add custom MCP server** for a single JSON config or a `mcpServers` map.
+For example, this entry stays disabled until you enable it.
+
+```json
+{"mcpServers":{"example":{"command":"my-server","args":[],"disabled":true}}}
+```
+
+Use `env` for local secrets and `headers` for remote HTTP or SSE secrets.
+These fields are encrypted at rest. Keep secrets out of URLs, arguments and chat.
+
+**Skills** lists the available instructions. **Use** adds a request to the draft
+for review. Agents with `skills.use` can search with `list_skills` and read
+instructions with `use_skill`. Each directory contains `<name>/SKILL.md`,
+with optional frontmatter fields `name` and `description`. Select **Refresh**
+after editing files. If names collide, the last entry in this list wins.
+
+1. Bundled skills (`build-feature`, `code-review`, `debug-fix`, `write-tests`)
+2. Shared folder selected in **Skill folders**, or `GLOBAL_SKILLS_DIR`.
+   Local desktop sessions default to `~/.agents/skills`. Hosted deployments
+   only use the explicitly configured shared folder.
+3. Jevora's global `<data_dir>/skills` directory
+4. The open project's `.agents/skills` directory
+5. The open project's `.jevora/skills` directory
+
 ## Third-party plugins
 
 A plugin is a Python module with a `register(api)` function. It is discovered in one of two ways:

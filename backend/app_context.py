@@ -101,6 +101,7 @@ class AppContext:
         self.extras["browser_sessions"] = BrowserSessionManager(self.settings, self.sessions)
         self.mcp = MCPManager(self)
         self.tools.add_provider(self.mcp.agent_tools)
+        self.tools.add_provider(self.plugins.agent_tools)
 
         async def _decision_hook(result: Any, user_id: str | None, run_id: str | None) -> None:
             if user_id:
@@ -115,8 +116,9 @@ class AppContext:
         await self.vault.load_config(self.local_user_id)
         # drop-in plugins live in <data>/plugins unless PLUGINS_DIR says otherwise
         self.plugins.load_third_party(self.settings.plugins_dir or (self.settings.data_dir / "plugins"))
+        (self.settings.data_dir / "skills").mkdir(exist_ok=True)
         await self.orchestrator.start()
-        await self.mcp.start_enabled()
+        self.mcp.start_enabled()
         await self.executor.start()
         await self.executor.recover()
         await self.scheduler.start()
@@ -169,7 +171,8 @@ async def build_context(settings: Settings, http_transport: httpx.AsyncBaseTrans
     await events.restore()  # continue the global seq counter after a restart
     vault = VaultService(settings, sessions, events)
     approvals = ApprovalBroker()
-    executor = RunExecutor(sessions, events, settings.max_concurrent_runs, metrics)
+    executor = RunExecutor(sessions, events, settings.max_concurrent_runs, metrics,
+                           workspace_root=settings.workspace_root)
     runs = RunService(sessions, events, executor, vault, settings.max_prompt_chars, approvals)
 
     async def _write_vault(run_id: str) -> None:

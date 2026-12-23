@@ -34,11 +34,13 @@ class Element {
   set innerHTML(value) { this.html = value; this.children = []; this.queries.clear(); }
   get innerHTML() { return this.html || ''; }
   addEventListener(name, handler) { (this.listeners[name] ||= []).push(handler); }
-  async fire(name) { for (const handler of this.listeners[name] || []) await handler({ target: this, stopPropagation() {}, preventDefault() {} }); }
+  async fire(name, event = {}) { for (const handler of this.listeners[name] || []) await handler({ target: this, stopPropagation() {}, preventDefault() {}, ...event }); }
   click() { return this.fire('click'); }
+  dispatchEvent(event) { this.fire(event.type); }
   focus() { this.focused = true; }
   setAttribute(name, value) { this.attributes[name] = value; }
   removeAttribute(name) { delete this.attributes[name]; }
+  insertBefore(child) { return this.appendChild(child); }
   appendChild(child) { this.children.push(child); child.parent = this; return child; }
   querySelector(selector) {
     if (!this.queries.has(selector)) this.queries.set(selector, new Element(selector));
@@ -93,7 +95,7 @@ function harness(saved = {}) {
     addEventListener() {},
   };
   const context = vm.createContext({
-    document, window, console, URL, URLSearchParams, FormData, WebSocket,
+    document, window, console, Event, URL, URLSearchParams, FormData, WebSocket,
     localStorage: { getItem: (key) => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value), removeItem: (key) => storage.delete(key) },
     setTimeout: (callback) => { const id = Symbol(); timers.set(id, callback); return id; },
     clearTimeout: (id) => timers.delete(id),
@@ -104,7 +106,7 @@ function harness(saved = {}) {
   assert.ok(source.includes('\n  boot();'));
   vm.runInContext(source.replace('\n  boot();', `
     window.controller = {
-      api, openConversation, resetConversation, runAgentTask, renderHistoryDrawer,
+      api, applySkill, retryRun, renderMcpDrawer, closeDrawer, selectAgent, openConversation, resetConversation, runAgentTask, renderHistoryDrawer,
       loadHistory, loadRecentConversations, restoreConversation, renderConversationRows,
       setSelectedModel, syncSelectedModelUI,
       getState: () => ({ conversationId, currentMode, sessionRevision, runStarting, views: [...activeRunViews] }),
@@ -323,6 +325,39 @@ test('a terminal stream event releases the composer when final reconciliation fa
   assert.notEqual(h.$('agentInput').placeholder, 'The agent is working…');
 });
 
+test('a silent stream resumes from its last run event without submitting another task', async () => {
+  const h = harness();
+  let posts = 0;
+  h.api.post = async () => { posts++; return { id: 'run-1', status: 'running' }; };
+  await h.runAgentTask('Build', []);
+  const socket = h.sockets[0];
+  socket.message({ type: 'run.status', seq: 7, data: { status: 'running' } });
+  socket.message({ type: 'heartbeat', seq: 88 });
+  [...h.timers.values()].at(-1)();
+  assert.equal(socket.closed, true);
+  assert.match(h.sockets[1].url, /last_seq=7/);
+  assert.equal(posts, 1);
+  h.resetConversation();
+  assert.equal(h.sockets[1].closed, true);
+});
+
+test('Enter preserves a follow-up during a run and only Stop sends cancellation', async () => {
+  const h = harness();
+  const requests = [];
+  h.api.post = async url => { requests.push(url); return { id: 'run-1', status: 'running' }; };
+  await h.runAgentTask('Build', []);
+  h.$('mentionPopover').hidden = true;
+  h.$('agentInput').value = 'Follow-up';
+  await h.$('agentInput').fire('keydown', { key: 'Enter' });
+  await h.runAgentTask('Duplicate retry', []);
+  assert.equal(h.$('agentInput').value, 'Follow-up');
+  assert.deepEqual(requests, ['/api/runs']);
+  assert.equal(h.$('sendBtn').attributes['aria-label'], 'Stop generating');
+  await h.$('sendBtn').click();
+  await h.$('sendBtn').click();
+  assert.deepEqual(requests, ['/api/runs', '/api/runs/run-1/cancel']);
+});
+
 test('a first message takes priority over boot restoration while its POST is pending', async () => {
   const h = harness({ 'jevora_active_conversation:local:/workspace': 'previous' });
   const pending = deferred();
@@ -427,4 +462,66 @@ test('agent timeline distinguishes model waits from commands and shows the timeo
   assert.equal(failure.title, 'npm install timed out');
   send('agent.waiting_for_model', {});
   assert.equal(status.textContent, 'Waiting for model');
+});
+
+test('slash command changes mode and follow-up stays in the new conversation', async () => {
+  const h = harness();
+  const posted = [];
+  h.api.get = async url => url === '/api/commands' ? [{name:'/plan', mode:'build'}] : conversation('old');
+  h.api.post = async (url, body) => {
+    if (url !== "/api/runs") return {};
+    posted.push(body);
+    return {id:'plan', mode:'build', conversation_id:'next', status:'done', final_output:'Plan'};
+  };
+  await h.openConversation('old');
+  h.$('agentInput').value = '/plan calendar';
+  await h.$('sendBtn').click();
+  await flush();
+  assert.equal(posted[0].mode, 'build');
+  assert.equal(posted[0].conversation_id, undefined);
+  await h.runAgentTask('continue', []);
+  assert.equal(posted[1].conversation_id, 'next');
+  assert.equal(posted[1].mode, 'build');
+});
+
+test('skills preserve slash commands and never rewrite shell arguments', () => {
+  const h = harness();
+  const input = h.$('agentInput');
+  input.value = '/review changes';
+  h.applySkill('code-review');
+  h.applySkill('code-review');
+  assert.equal(input.value, '/review Use the code-review skill. changes');
+  input.value = '/run npm test';
+  assert.equal(h.applySkill('debug-fix'), false);
+  assert.equal(input.value, '/run npm test');
+});
+
+test('retry restores the command and attachments', async () => {
+  const h = harness();
+  let sent;
+  h.api.post = async (_, body) => { sent = body; return {id:'r', status:'running'}; };
+  await h.retryRun({command:'/review', task:'changes', attachments:['image']});
+  assert.equal(sent.text, '/review changes');
+  assert.deepEqual(sent.attachments, ['image']);
+});
+
+test('late connector errors leave a closed drawer alone', async () => {
+  const h = harness();
+  const pending = deferred();
+  h.api.get = () => pending.promise;
+  const opening = h.renderMcpDrawer();
+  h.closeDrawer();
+  h.$('drawerBody').innerHTML = 'other panel';
+  pending.reject(new Error('offline'));
+  await opening;
+  assert.equal(h.$('drawerBody').innerHTML, 'other panel');
+});
+
+test('custom agents must have skills.use to insert a skill', () => {
+  const h = harness();
+  h.api.get = async () => [];
+  h.selectAgent({id:'agent',name:'reviewer',config:{tool_permissions:[]}});
+  assert.equal(h.applySkill('code-review'), false);
+  h.selectAgent({id:'agent',name:'reviewer',config:{tool_permissions:['skills.use']}});
+  assert.equal(h.applySkill('code-review'), true);
 });

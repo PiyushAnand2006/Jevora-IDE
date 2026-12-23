@@ -38,7 +38,7 @@ def main() -> None:
     docs = ROOT / "docs"
     docs.mkdir(exist_ok=True)
     (docs / "openapi.json").write_text(json.dumps(spec, indent=2), encoding="utf-8")
-    lines = ["# Jevora IDE API", "",
+    lines = ["# Jevora API", "",
              f"Version {spec['info']['version']}. Interactive docs: `/docs` (Swagger) and `/redoc` on the running "
              "server. Machine-readable spec: [openapi.json](openapi.json).", "",
              "Authentication: when `AUTH_REQUIRED=true`, send `Authorization: Bearer <access_token>` (WebSockets: "

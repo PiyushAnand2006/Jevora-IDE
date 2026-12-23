@@ -68,7 +68,9 @@ def test_editor_open_edit_save_and_mentions(live_app: tuple[str, Path], fallback
         assert not page.locator(".editor-tab-name").filter(has_text="large.txt").count()
         assert (root / "large.txt").read_bytes() == large
 
-        page.click("#editorToggleBtn")
+        assert page.get_attribute("#editorToggleBtn", "aria-pressed") == "true"
+        page.click(".left-nav-highlight")
+        assert page.get_attribute("#editorToggleBtn", "aria-pressed") == "false"
         page.click("#agentInput")
         page.type("#agentInput", "please fix @")
         page.locator("#mentionPopover").get_by_text("hello.py", exact=True).first.wait_for()
